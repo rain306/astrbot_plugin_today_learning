@@ -12,6 +12,13 @@
 
 </div>
 
+## v1.0.1 本次更新
+
+- 插件市场分类调整为「AI 对话」。
+- 移除表情联动中未使用的日志记录器，兼容 AstrBot 插件日志规范。
+
+[查看版本记录](CHANGELOG.md)
+
 ## 安装
 
 1. 按 [AstrBot 安装指南](https://docs.astrbot.app/) 部署 AstrBot 4.30.4 或更新的 4.x 版本。建议 Python 3.12 或以上。Docker 用户请持久化 /AstrBot/data。
