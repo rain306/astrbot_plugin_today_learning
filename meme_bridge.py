@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import logging
 import os
 import re
 import tempfile
@@ -21,8 +20,6 @@ def adapter(context):
     if plugin is None or not getattr(slot,"activated",False) or not hasattr(plugin,"auto_collect_manager"):
         return None
     return BrowseMemeBridge(plugin)
-
-LOGGER = logging.getLogger(__name__)
 
 TIEBA_HOSTS = {"tiebapic.baidu.com", "imgsa.baidu.com", "imgsrc.baidu.com",
                "tbimg.baidu.com", "gss0.baidu.com"}
