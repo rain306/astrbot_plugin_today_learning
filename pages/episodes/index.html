@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>B 站选集</title>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<style>
+:root{font:15px/1.6 system-ui,sans-serif;color:#18343a;background:#f5f9f9;--accent:#066d64}body{max-width:840px;margin:auto;padding:24px}header{display:flex;align-items:center;justify-content:space-between}h1{font-size:24px;margin:0}p,small{color:#54696d}button,input{border:1px solid #b9cdca;background:white;color:inherit;border-radius:9px;padding:10px 12px;font:inherit}button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:wait}.primary{background:var(--accent);color:white}.row,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}input[type=text]{flex:1;min-width:150px}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}#list{display:grid;gap:5px}#list label{display:grid;grid-template-columns:24px 3em auto;align-items:center;gap:6px;padding:10px;background:white;border:1px solid #dce8e7;border-radius:10px;cursor:pointer;overflow-wrap:anywhere}#list label:has(:checked){border-color:#6fbbae;background:#edfbf7}small{display:block}footer{position:sticky;bottom:0;justify-content:space-between;background:#f5f9f9;padding:12px 0}#note{color:var(--accent)}[hidden]{display:none!important}
+body{color:#edf9fb;background:#07171e;--accent:#5de6cf}small,p{color:#a2c6cb}button,input,#list label{color:inherit;background:#0e262c;border-color:#2a5056}.primary{background:#66e8d0;color:#09201d;font-weight:600}#list label:has(:checked){background:#103237;border-color:#44b9a8}footer{background:#07171e}#list label{grid-template-columns:22px 2em minmax(0,1fr)}input[type=checkbox]{accent-color:#58d4bf}button:focus-visible,input:focus-visible{outline:2px solid var(--accent)}@media(max-width:550px){body{padding:14px}h1{font-size:20px}.row{gap:5px}button,input{padding:8px}} </style>
+<header><h1>B 站选集</h1><strong>今日多平台学习</strong></header>
+<p>先预览合集或分 P，再选出要学习的视频。保存会更新本次清单，保留清单以外的来源。学习开关保持原状。</p>
+<form class="row" id="lookup"><input type="text" id="link" placeholder="粘贴 BV 号或完整视频链接" required aria-label="视频链接"><button class="primary">解析清单</button></form>
+<div id="note" role="status">正在连接 AstrBot …</div>
+<main hidden id="panel">
+<div class="row"><button id="all">全选</button><button id="none">清空</button><button id="reverse">反选</button><input type="text" id="range" placeholder="1-5, 8, 11-13" aria-label="集数范围"><button id="apply">按范围选择</button></div>
+<div id="list"></div><label id="confirm" hidden><input type="checkbox" id="switch">切换所有 BV 来源为「仅指定视频」，停止追踪合集更新</label>
+<footer><b id="total"></b><button id="save" class="primary">保存到学习配置</button></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), api=window.AstrBotPluginView;
+let data, boxes=[],busy=false;
+const note=t=>el('note').textContent=t;
+function count(){el('total').textContent='已选 '+boxes.filter(b=>b.checked).length+' / '+boxes.length+' 集'}
+function select(fn){boxes.forEach((b,i)=>b.checked=fn(i+1,b.checked));count()}
+function numbers(input,length){
+ const set=new Set();
+ for(const part of input.replaceAll('，',',').split(',')){
+  const m=part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+  if(!m)return null;
+  const l=Number(m[1]),r=Number(m[2]||m[1]);
+  if(l<1||l>r||r>length)return null;
+  for(let i=l;i<=r;i++)set.add(i)
+ }
+ return set
+}
+async function call(body,done){
+ if(busy)return;
+ busy=true;document.querySelectorAll('button,input').forEach(b=>b.disabled=true);
+ try{
+  await api.ready();
+  const raw=await api.apiPost('selection',body),r=raw.data?.status?raw.data:raw;
+  if(r.status==='error')return note(r.message);
+  done(r.data||r)
+ }catch(e){note('操作未完成，请检查插件状态并重新解析。')}
+ finally{busy=false;document.querySelectorAll('button,input').forEach(b=>b.disabled=false)}
+}
+el('lookup').onsubmit=e=>{
+ e.preventDefault();el('panel').hidden=true;note('正在读取公开标题 …');
+ call({op:'list',link:el('link').value.trim()},res=>{
+  data=res;el('list').replaceChildren();boxes=[];
+  for(const row of res.rows){
+   const label=document.createElement('label'),b=document.createElement('input'),i=document.createElement('span'),t=document.createElement('div'),u=document.createElement('small');
+   b.type='checkbox';b.checked=row.selected;b.onchange=count;i.textContent=row.i;t.textContent=row.title;u.textContent=row.url;t.append(u);label.append(b,i,t);el('list').append(label);boxes.push(b)
+  }
+  el('confirm').hidden=res.mode==='仅指定视频';el('switch').checked=false;el('panel').hidden=false;
+  note('当前模式为「'+res.mode+'」，已配置 '+res.count+' 条视频来源。');count()
+ })
+};
+el('all').onclick=()=>select(()=>true);el('none').onclick=()=>select(()=>false);el('reverse').onclick=()=>select((i,v)=>!v);
+el('apply').onclick=()=>{const s=numbers(el('range').value,boxes.length);if(!s)return note('请使用清单范围内的编号，例如 1-3, 5。');select(i=>s.has(i));note('范围已选好，可继续手动勾选。')};
+el('save').onclick=()=>{
+ const selection=boxes.flatMap((b,i)=>b.checked?[i+1]:[]);
+ if(!el('confirm').hidden&&!el('switch').checked)return note('请先确认切换视频来源模式。');
+ if(!selection.length&&!window.confirm('将从配置中移除这份清单内的视频，继续吗？'))return;
+ call({op:'save',token:data.token,selection,change_mode:el('switch').checked},res=>{el('panel').hidden=true;note('已保存 '+res.saved+' 集，共 '+res.count+' 条视频来源。请重新打开配置页查看。')})
+};
+api.ready().then(()=>note('解析时只读取标题和视频编号。')).catch(()=>note('请从 AstrBot 插件功能页打开。'))
+</script></body></html>
