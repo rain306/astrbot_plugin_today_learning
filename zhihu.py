@@ -14,14 +14,17 @@ import aiohttp
 from astrbot.api import logger
 
 from .catalog import _atomic_text
-from .public_voice import scope,personality,publish,save_public_note
 from .integrations import (
-    IntegrationError, ShareDocument, adopt_external_style, remember_external_style,
-    style_group_origin, submit_external_style, validate_external_style,
+    ShareDocument,
+    adopt_external_style,
+    remember_external_style,
+    style_group_origin,
+    submit_external_style,
+    validate_external_style,
 )
+from .public_voice import personality, publish, save_public_note, scope
 from .tieba_learning import DEFAULT_FORUMS, read_inbox
 from .zhihu_learning import blind_style_test, distill_style, screen_style, source_sample
-
 
 SEARCH_URL = "https://developer.zhihu.com/api/v1/content/zhihu_search"
 STATUS_FILE = "zhihu_scan.json"
@@ -38,12 +41,29 @@ MAX_LEARNING_ATTEMPTS = 6
 RESULT_COUNT = 10
 MAX_RESPONSE_BYTES = 2_000_000
 HAN = re.compile(r"[\u3400-\u9fff]+")
-WORD = re.compile(r"[\u3400-\u9fff]+|[a-z0-9][a-z0-9_+#-]*(?:\.[a-z0-9][a-z0-9_+#-]*)*", re.IGNORECASE)
+WORD = re.compile(
+    r"[\u3400-\u9fff]+|[a-z0-9][a-z0-9_+#-]*(?:\.[a-z0-9][a-z0-9_+#-]*)*", re.IGNORECASE
+)
 EMPHASIS_TAG = re.compile(r"</?(?:em|mark|b|strong)\b[^>]*>", re.IGNORECASE)
 STYLE_TOPICS = {
     "人类迷惑发言": ("人类迷惑发言", "迷惑发言", "迷惑言论"),
     "雷霆发言": ("雷霆发言", "雷霆言论"),
-    "梗": ("玩梗", "造梗", "烂梗", "热梗", "老梗", "网络梗", "搞笑梗", "这个梗", "什么梗", "梗图", "梗文化", "梗的", "梗吗", "梗？"),
+    "梗": (
+        "玩梗",
+        "造梗",
+        "烂梗",
+        "热梗",
+        "老梗",
+        "网络梗",
+        "搞笑梗",
+        "这个梗",
+        "什么梗",
+        "梗图",
+        "梗文化",
+        "梗的",
+        "梗吗",
+        "梗？",
+    ),
     "地狱笑话": ("地狱笑话", "地狱梗"),
     "神回复": ("神回复", "神评论", "高赞回复", "搞笑回复"),
     "刻薄抽象文案": ("刻薄抽象文案", "抽象文案", "刻薄文案", "阴阳怪气文案"),
@@ -89,9 +109,13 @@ def public_url(value: str, *, attribution: bool = False) -> str:
         params = dict(parse_qsl(parts.query, max_num_fields=32))
         medium = params.get("utm_medium", "")
         source = params.get("utm_source", "")
-        if medium == "openapi_platform" and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", source):
+        if medium == "openapi_platform" and re.fullmatch(
+            r"[a-zA-Z0-9_-]{1,128}", source
+        ):
             query = urlencode({"utm_medium": medium, "utm_source": source})
-    return urlunsplit(("https", "www.zhihu.com" if host == "zhihu.com" else host, path, query, ""))
+    return urlunsplit(
+        ("https", "www.zhihu.com" if host == "zhihu.com" else host, path, query, "")
+    )
 
 
 def _text(value, limit: int) -> str:
@@ -110,8 +134,10 @@ def _topic_matches(topic: str, text: str) -> bool:
         return False
     has_han = any(HAN.fullmatch(term) for term in original)
     identifiers = {
-        term.casefold() for term in original
-        if not HAN.fullmatch(term) and (has_han or not term.isalpha() or any(c.isupper() for c in term[1:]))
+        term.casefold()
+        for term in original
+        if not HAN.fullmatch(term)
+        and (has_han or not term.isalpha() or any(c.isupper() for c in term[1:]))
     }
     if not identifiers.issubset(words):
         return False
@@ -123,8 +149,10 @@ def _topic_matches(topic: str, text: str) -> bool:
             return term in words
         if term in han_text:
             return True
-        pairs = {term[index:index + 2] for index in range(len(term) - 1)}
-        return len(pairs) >= 2 and sum(pair in han_text for pair in pairs) * 2 >= len(pairs)
+        pairs = {term[index : index + 2] for index in range(len(term) - 1)}
+        return len(pairs) >= 2 and sum(pair in han_text for pair in pairs) * 2 >= len(
+            pairs
+        )
 
     return sum(matches(term) for term in remaining) * 2 >= len(remaining)
 
@@ -136,7 +164,11 @@ def _candidate(item: dict, topic: str) -> ShareDocument | None:
     title = _text(item.get("Title"), 300)
     excerpt = _text(item.get("ContentText"), 12_000)
     min_body_length = 20 if topic in STYLE_TOPICS else 60
-    if not url or not title or sum(char.isalnum() for char in excerpt) < min_body_length:
+    if (
+        not url
+        or not title
+        or sum(char.isalnum() for char in excerpt) < min_body_length
+    ):
         return None
     if not _topic_matches(topic, f"{title} {excerpt}"):
         return None
@@ -146,7 +178,11 @@ def _candidate(item: dict, topic: str) -> ShareDocument | None:
         title=title,
         author=_text(item.get("AuthorName"), 120),
         text=f"以下内容为知乎搜索提供的摘要。\n\n{excerpt}",
-        pictures=tuple((v.get("Url") or v.get("url") or "") if isinstance(v,dict) else v for v in (item.get("Images") or item.get("ImageUrls") or [])[:6] if isinstance(v,(dict,str))),
+        pictures=tuple(
+            (v.get("Url") or v.get("url") or "") if isinstance(v, dict) else v
+            for v in (item.get("Images") or item.get("ImageUrls") or [])[:6]
+            if isinstance(v, (dict, str))
+        ),
         content_kind=CONTENT_KIND,
         topic=topic,
     )
@@ -162,7 +198,9 @@ async def search(session, secret: str, topic: str, *, recent: bool) -> list:
         "Content-Type": "application/json",
     }
     try:
-        async with session.get(SEARCH_URL, params=parameters, headers=headers, allow_redirects=False) as response:
+        async with session.get(
+            SEARCH_URL, params=parameters, headers=headers, allow_redirects=False
+        ) as response:
             if response.status in (401, 403):
                 raise ZhihuError("unauthorized")
             if response.status == 429:
@@ -216,8 +254,8 @@ class ZhihuArchive:
         self.tieba_inbox = directory / "tieba-style-inbox"
         self.style_defaults = plugin.learning_defaults
         self.task: asyncio.Task | None = None
-        self.signal=asyncio.Event()
-        self.reviewing=False
+        self.signal = asyncio.Event()
+        self.reviewing = False
 
     def start(self):
         if self.task is None or self.task.done():
@@ -250,14 +288,24 @@ class ZhihuArchive:
         previous = self._read(self.status_path)
         before = {**previous, "status": "disabled"}
         configured_topics = config.get("zhihu_topics")
-        normalized = {
-            " ".join(topic.split()).casefold(): " ".join(topic.split()) for topic in configured_topics
-            if isinstance(topic, str) and 0 < len(topic.strip()) <= 120 and WORD.search(topic)
-        } if isinstance(configured_topics, list) else {}
+        normalized = (
+            {
+                " ".join(topic.split()).casefold(): " ".join(topic.split())
+                for topic in configured_topics
+                if isinstance(topic, str)
+                and 0 < len(topic.strip()) <= 120
+                and WORD.search(topic)
+            }
+            if isinstance(configured_topics, list)
+            else {}
+        )
         topics = list(normalized.values())[:MAX_TOPICS]
-        topic_signature = hashlib.sha256(json.dumps(
-            list(normalized)[:MAX_TOPICS], ensure_ascii=False,
-        ).encode()).hexdigest()
+        topic_signature = hashlib.sha256(
+            json.dumps(
+                list(normalized)[:MAX_TOPICS],
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
         kb_id = self.plugin._knowledge_base_id()
         if config.get("zhihu_enabled"):
             if not topics:
@@ -267,26 +315,54 @@ class ZhihuArchive:
             else:
                 try:
                     from .access import credential
-                    try:secret=credential(config,"zhihu",self.plugin.catalog.directory)
-                    except (ValueError,OSError):raise ZhihuError("unreadable_credentials") from None
-                    if not secret or len(secret)>4096 or not all(33<=ord(c)<=126 for c in secret):raise ZhihuError("invalid_credentials")
+
+                    try:
+                        secret = credential(
+                            config, "zhihu", self.plugin.catalog.directory
+                        )
+                    except (ValueError, OSError):
+                        raise ZhihuError("unreadable_credentials") from None
+                    if (
+                        not secret
+                        or len(secret) > 4096
+                        or not all(33 <= ord(c) <= 126 for c in secret)
+                    ):
+                        raise ZhihuError("invalid_credentials")
                 except ZhihuError as error:
                     before["status"] = str(error)
                 else:
-                    interval = _setting(config.get("zhihu_interval_hours"), 12, 1, 168) * 3600
-                    if (topic_signature != previous.get("topic_signature")
-                            or current >= previous.get("last_attempt_unix", 0) + interval):
-                        await self._scan(secret, topics, kb_id, current, interval, previous, topic_signature)
+                    interval = (
+                        _setting(config.get("zhihu_interval_hours"), 12, 1, 168) * 3600
+                    )
+                    if (
+                        topic_signature != previous.get("topic_signature")
+                        or current >= previous.get("last_attempt_unix", 0) + interval
+                    ):
+                        await self._scan(
+                            secret,
+                            topics,
+                            kb_id,
+                            current,
+                            interval,
+                            previous,
+                            topic_signature,
+                        )
                     elif previous.get("status") in {
-                        "disabled", "missing_topics", "missing_knowledge_base", "missing_credentials",
-                        "unreadable_credentials", "invalid_credentials",
+                        "disabled",
+                        "missing_topics",
+                        "missing_knowledge_base",
+                        "missing_credentials",
+                        "unreadable_credentials",
+                        "invalid_credentials",
                     }:
                         self._write(self.status_path, {**previous, "status": "waiting"})
                     return
         if before != previous:
             self._write(self.status_path, before)
 
-    async def _scan(self, secret, topics, kb_id, current, interval, previous, topic_signature):
+    async def _scan(
+        self, secret, topics, kb_id, current, interval, previous, topic_signature
+    ):
         config = self.plugin.config
         limit = _setting(config.get("zhihu_max_items"), 3, 1, 10)
         query_limit = _setting(config.get("zhihu_queries_per_scan"), 4, 1, MAX_TOPICS)
@@ -296,7 +372,9 @@ class ZhihuArchive:
         topic_count = len(topics)
         offset = 0
         if previous.get("topic_signature") == topic_signature:
-            offset = previous.get("next_topic_index", sequence * query_limit) % topic_count
+            offset = (
+                previous.get("next_topic_index", sequence * query_limit) % topic_count
+            )
         scheduled_topics = (topics[offset:] + topics[:offset])[:query_limit]
         status = {
             "status": "running",
@@ -331,7 +409,9 @@ class ZhihuArchive:
                 except ZhihuError as error:
                     status["status"] = str(error)
                     break
-                status["next_topic_index"] = (status["next_topic_index"] + 1) % topic_count
+                status["next_topic_index"] = (
+                    status["next_topic_index"] + 1
+                ) % topic_count
                 status["results"] += len(items)
                 topic_results = []
                 for item in items:
@@ -362,10 +442,17 @@ class ZhihuArchive:
                 if status["learning_queued"] < MAX_LEARNING_PER_SCAN:
                     try:
                         from .vision import observe
-                        visual=await observe(self.plugin,'zhihu',canonical,document.pictures)
-                        status["learning_queued"] += self._queue_learning(document, canonical,visual)
+
+                        visual = await observe(
+                            self.plugin, "zhihu", canonical, document.pictures
+                        )
+                        status["learning_queued"] += self._queue_learning(
+                            document, canonical, visual
+                        )
                     except (OSError, ValueError) as error:
-                        logger.warning(f"表达学习记录暂时无法保存 ({type(error).__name__})")
+                        logger.warning(
+                            f"表达学习记录暂时无法保存 ({type(error).__name__})"
+                        )
                 seen[key] = True
                 self._write(self.seen_path, seen)
                 status["imported"] += 1
@@ -375,27 +462,39 @@ class ZhihuArchive:
             if max(status["imported"], status["import_failed"]) >= limit:
                 break
         if status["status"] == "running":
-            status["status"] = "import_failed" if status["import_failed"] else "completed"
+            status["status"] = (
+                "import_failed" if status["import_failed"] else "completed"
+            )
         status["finished_at"] = _timestamp(time.time())
         self._write(self.status_path, status)
 
     def public_targets(self):
-        name=scope(self.plugin.config)
+        name = scope(self.plugin.config)
         if name:
-            personality(self.plugin.context,self.plugin.config)
+            personality(self.plugin.context, self.plugin.config)
         return [name] if name else []
 
     def _learning_groups(self) -> list[str]:
         groups = self.plugin.config.get("zhihu_learning_groups")
         if not isinstance(groups, list):
             return []
-        return list(dict.fromkeys(
-            str(group).strip() for group in groups if re.fullmatch(r"[0-9]{5,20}", str(group).strip())
-        ))[:MAX_LEARNING_GROUPS]
+        return list(
+            dict.fromkeys(
+                str(group).strip()
+                for group in groups
+                if re.fullmatch(r"[0-9]{5,20}", str(group).strip())
+            )
+        )[:MAX_LEARNING_GROUPS]
 
-    def _queue_learning(self, document: ShareDocument, canonical: str, visual="") -> bool:
+    def _queue_learning(
+        self, document: ShareDocument, canonical: str, visual=""
+    ) -> bool:
         groups = self.public_targets()
-        if not groups or not self._learning_channels() or not self._daily_learning_limit("zhihu"):
+        if (
+            not groups
+            or not self._learning_channels()
+            or not self._daily_learning_limit("zhihu")
+        ):
             return False
         source = source_sample(document)
         if source is None:
@@ -403,7 +502,8 @@ class ZhihuArchive:
         state = self._read(self.learning_path)
         if canonical in state or self._learning_capacity(state, "zhihu") <= 0:
             return False
-        if visual:source["visual"]=visual[:200]
+        if visual:
+            source["visual"] = visual[:200]
         state[canonical] = {"source": source, "groups": {group: {} for group in groups}}
         self._write(self.learning_path, state)
         return True
@@ -411,31 +511,42 @@ class ZhihuArchive:
     @staticmethod
     def _learning_capacity(state, platform):
         return MAX_PENDING_LEARNING - sum(
-            "source" in job and job.get("platform", "zhihu") == platform and (platform!="bili" or job.get("video_key")) for job in state.values()
+            "source" in job
+            and job.get("platform", "zhihu") == platform
+            and (platform != "bili" or job.get("video_key"))
+            for job in state.values()
         )
 
     def _daily_learning_limit(self, platform):
         if platform == "bili":
-            return max(0,int(self.plugin.config.get("bili_learning_daily_limit",0)))
+            return max(0, int(self.plugin.config.get("bili_learning_daily_limit", 0)))
         return _setting(
             self.plugin.config.get(f"{platform}_learning_daily_limit"),
-            LEARNING_DAILY_DEFAULTS[platform], 0, 24,
+            LEARNING_DAILY_DEFAULTS[platform],
+            0,
+            24,
         )
 
     def learning_platforms(self):
         config = self.plugin.config
         return tuple(
-            platform for platform, enabled in (
+            platform
+            for platform, enabled in (
                 ("zhihu", config.get("zhihu_enabled")),
                 ("bili", config.get("bili_learning_enabled")),
                 ("tieba", config.get("tieba_learning_enabled", True)),
-            ) if enabled
+            )
+            if enabled
         )
 
     def _queue_tieba_learning(self):
         groups = self.public_targets()
-        if ("tieba" not in self.learning_platforms() or not groups or not self._learning_channels()
-                or not self._daily_learning_limit("tieba")):
+        if (
+            "tieba" not in self.learning_platforms()
+            or not groups
+            or not self._learning_channels()
+            or not self._daily_learning_limit("tieba")
+        ):
             return
         state = self._read(self.learning_path)
         capacity = self._learning_capacity(state, "tieba")
@@ -445,11 +556,16 @@ class ZhihuArchive:
         for path, url, source in read_inbox(self.tieba_inbox, forums):
             if source is not None:
                 from .recall import remember_tieba
-                remember_tieba(self.tieba_inbox.parent,url,source)
+
+                remember_tieba(self.tieba_inbox.parent, url, source)
             if source is not None and url not in state:
                 if added >= min(capacity, MAX_LEARNING_PER_SCAN):
                     continue
-                state[url] = {"platform": "tieba", "source": source, "groups": {group: {} for group in groups}}
+                state[url] = {
+                    "platform": "tieba",
+                    "source": source,
+                    "groups": {group: {} for group in groups},
+                }
                 added += 1
             retired.append(path)
         if added:
@@ -463,7 +579,6 @@ class ZhihuArchive:
             channels.append("review_id")
             if self.plugin.config.get("zhihu_auto_adopt_style") is True:
                 channels.append("style_adoption")
-        from .shared import engine
         if self.plugin.config.get("enable_memory"):
             channels.append("memory_id")
         return channels
@@ -480,12 +595,14 @@ class ZhihuArchive:
                 self.plugin.course.enqueue()
                 await self.plugin.course.finish()
             except Exception as e:
-                logger.warning("视频归档检查暂停 (%s)",type(e).__name__)
+                logger.warning("视频归档检查暂停 (%s)", type(e).__name__)
         state = self._read(self.learning_path)
 
         current = time.time()
         today = datetime.fromtimestamp(current, LEARNING_TIMEZONE).date().isoformat()
-        limit = {platform: self._daily_learning_limit(platform) for platform in platforms}
+        limit = {
+            platform: self._daily_learning_limit(platform) for platform in platforms
+        }
         used = dict.fromkeys(platforms, 0)
         for job in state.values():
             platform = job.get("platform", "zhihu")
@@ -493,45 +610,80 @@ class ZhihuArchive:
                 used[platform] += 1
         selected = 0
         # Drain the older text queues too when a video adds hundreds of clips.
-        pending=[(u,j) for u,j in state.items() if 'source' in j]
-        pending.sort(key=lambda pair: (pair[1].get('platform')=='bili',bool(pair[1].get('format_recheck'))))
+        pending = [(u, j) for u, j in state.items() if "source" in j]
+        pending.sort(
+            key=lambda pair: (
+                pair[1].get("platform") == "bili",
+                bool(pair[1].get("format_recheck")),
+            )
+        )
         for url, job in pending:
             platform = job.get("platform", "zhihu")
-            if (platform not in limit or (platform!='bili' and not limit[platform])
-                    or current < job.get("retry_at", 0)):
+            if (
+                platform not in limit
+                or (platform != "bili" and not limit[platform])
+                or current < job.get("retry_at", 0)
+            ):
                 continue
             targets = {
-                group: progress for group, progress in job["groups"].items() if group in groups
+                group: progress
+                for group, progress in job["groups"].items()
+                if group in groups
             }
             if not targets and not any(g.startswith("persona:") for g in job["groups"]):
                 # Pending public samples written before persona scoping, without any private material.
                 if not any(job["groups"].values()):
-                    job["groups"]=targets={g:{} for g in groups}
+                    job["groups"] = targets = {g: {} for g in groups}
             if not targets or scope(self.plugin.config) not in targets:
                 continue
             from .integrations import standalone
-            if "style_adoption" in channels and standalone(self.plugin.context) and any(
-                    v.get("review_id") and not str(v["review_id"]).startswith("local-") and "style_adoption" not in v for v in targets.values()):
+
+            if (
+                "style_adoption" in channels
+                and standalone(self.plugin.context)
+                and any(
+                    v.get("review_id")
+                    and not str(v["review_id"]).startswith("local-")
+                    and "style_adoption" not in v
+                    for v in targets.values()
+                )
+            ):
                 continue
             use_channels = channels
             if platform == "bili":
-                if not job.get("video_key") or not self.plugin.course.valid(url, job) or "style_adoption" not in channels:
+                if (
+                    not job.get("video_key")
+                    or not self.plugin.course.valid(url, job)
+                    or "style_adoption" not in channels
+                ):
                     continue
-                if not set(job["targets"]) & {"expression","multi_turn","retort","initiate","persona"}:
-                    use_channels = [c for c in channels if c=="memory_id"]
+                if not set(job["targets"]) & {
+                    "expression",
+                    "multi_turn",
+                    "retort",
+                    "initiate",
+                    "persona",
+                }:
+                    use_channels = [c for c in channels if c == "memory_id"]
                     if not use_channels:
-                        self._finish_learning(url,state,"archive")
+                        self._finish_learning(url, state, "archive")
                         continue
-            if all(all(field in progress for field in use_channels) for progress in targets.values()):
+            if all(
+                all(field in progress for field in use_channels)
+                for progress in targets.values()
+            ):
                 self._finish_learning(url, state)
                 continue
             attempts = job.get("attempts", 0)
-            if platform=="bili" and job.get("held"):continue
-            if platform=="bili" and attempts>=1+max(0,int(self.plugin.config["bili_retry"])):
-                job["held"]=True
-                self._write(self.learning_path,state)
+            if platform == "bili" and job.get("held"):
                 continue
-            if platform!="bili" and attempts >= MAX_LEARNING_ATTEMPTS:
+            if platform == "bili" and attempts >= 1 + max(
+                0, int(self.plugin.config["bili_retry"])
+            ):
+                job["held"] = True
+                self._write(self.learning_path, state)
+                continue
+            if platform != "bili" and attempts >= MAX_LEARNING_ATTEMPTS:
                 self._finish_learning(url, state, "retry_exhausted")
                 continue
             if selected >= MAX_LEARNING_PER_SCAN:
@@ -543,120 +695,229 @@ class ZhihuArchive:
                 used[platform] += 1
             selected += 1
             from .spending import BudgetWait
+
             job["attempts"] = attempts + 1
             job["retry_at"] = current + LEARNING_RETRY_SECONDS
             self._write(self.learning_path, state)
             try:
-                if platform=="bili":
-                    from .video_store import owner_dir,measure
-                    folder=owner_dir(self.plugin.catalog.directory,job['video_owner'])/job['video_key']
-                    with measure(folder,self.plugin.config):
-                        async with asyncio.timeout(max(900,32*int(self.plugin.config['bili_review_timeout']))):
-                            await self._learn_source(url,job,targets,use_channels,state)
+                if platform == "bili":
+                    from .video_store import measure, owner_dir
+
+                    folder = (
+                        owner_dir(self.plugin.catalog.directory, job["video_owner"])
+                        / job["video_key"]
+                    )
+                    with measure(folder, self.plugin.config):
+                        async with asyncio.timeout(
+                            max(
+                                900, 32 * int(self.plugin.config["bili_review_timeout"])
+                            )
+                        ):
+                            await self._learn_source(
+                                url, job, targets, use_channels, state
+                            )
                     if "source" in state[url]:
-                        job["retry_at"]=time.time()+max(10,int(self.plugin.config["bili_retry_gap"]))
-                        self._write(self.learning_path,state)
+                        job["retry_at"] = time.time() + max(
+                            10, int(self.plugin.config["bili_retry_gap"])
+                        )
+                        self._write(self.learning_path, state)
                 else:
                     async with asyncio.timeout(480):
                         await self._learn_source(url, job, targets, use_channels, state)
             except BudgetWait:
-                job["attempts"]=attempts
-                job.pop("retry_at",None)
-                self._write(self.learning_path,state)
+                job["attempts"] = attempts
+                job.pop("retry_at", None)
+                self._write(self.learning_path, state)
                 break
             except Exception as error:
-                if platform=="bili":
-                    job['retry_at']=time.time()+max(10,int(self.plugin.config['bili_retry_gap']))
-                    if isinstance(error,ValueError) and str(error)=='invalid model JSON':
-                        job['format_recheck']=True
-                    job['error']=type(error).__name__
-                    self._write(self.learning_path,state)
+                if platform == "bili":
+                    job["retry_at"] = time.time() + max(
+                        10, int(self.plugin.config["bili_retry_gap"])
+                    )
+                    if (
+                        isinstance(error, ValueError)
+                        and str(error) == "invalid model JSON"
+                    ):
+                        job["format_recheck"] = True
+                    job["error"] = type(error).__name__
+                    self._write(self.learning_path, state)
                 logger.warning(f"表达学习暂未完成 ({type(error).__name__})")
             finally:
-                if platform=="bili" and limit[platform] and self.plugin.config.get("bili_wide_screen"):
-                    used[platform]=sum(j.get("platform")=="bili" and j.get("learning_day")==today for j in state.values())
+                if (
+                    platform == "bili"
+                    and limit[platform]
+                    and self.plugin.config.get("bili_wide_screen")
+                ):
+                    used[platform] = sum(
+                        j.get("platform") == "bili" and j.get("learning_day") == today
+                        for j in state.values()
+                    )
 
     def _finish_learning(self, url, state, status="processed"):
         job = state[url]
-        finished = {"status": status, "topic": job["source"]["topic"], "groups": job["groups"]}
+        finished = {
+            "status": status,
+            "topic": job["source"]["topic"],
+            "groups": job["groups"],
+        }
         if "screening" in job:
-            finished["screening"] = {key: job["screening"][key] for key in ("axis", "reason")}
+            finished["screening"] = {
+                key: job["screening"][key] for key in ("axis", "reason")
+            }
             if job.get("platform") == "bili":
                 if "filter_reason" in job:
                     finished["filter_reason"] = job["filter_reason"]
-                for k in ("lines","kind"):
+                for k in ("lines", "kind"):
                     if k in job["screening"]:
                         finished["screening"][k] = job["screening"][k]
-        if job.get("platform")=="bili":
-            for key in ("wide_meta","evaluation","sample","filter_reason","providers","transfer_check","model_roles","derivation","control_review","creative_attempted","video_key","video_owner","origin","permalink","previous_assessment","attempts"):
+        if job.get("platform") == "bili":
+            for key in (
+                "wide_meta",
+                "evaluation",
+                "sample",
+                "filter_reason",
+                "providers",
+                "transfer_check",
+                "model_roles",
+                "derivation",
+                "control_review",
+                "creative_attempted",
+                "video_key",
+                "video_owner",
+                "origin",
+                "permalink",
+                "previous_assessment",
+                "attempts",
+            ):
                 if key in job:
-                    finished[key]=job[key]
+                    finished[key] = job[key]
             if job.get("wide_meta") and finished.get("model_roles"):
-                info=job["wide_meta"]
-                finished["model_roles"]={**finished["model_roles"],"screen":{"model":info["model"],"effort":info["effort"]}}
-                finished["providers"]=[info["model"],*finished.get("providers",[])[1:]]
-        for field in ("platform", "blind_passed", "blind_counts", "learning_day", "fingerprint", "targets", "version"):
+                info = job["wide_meta"]
+                finished["model_roles"] = {
+                    **finished["model_roles"],
+                    "screen": {"model": info["model"], "effort": info["effort"]},
+                }
+                finished["providers"] = [
+                    info["model"],
+                    *finished.get("providers", [])[1:],
+                ]
+        for field in (
+            "platform",
+            "blind_passed",
+            "blind_counts",
+            "learning_day",
+            "fingerprint",
+            "targets",
+            "version",
+        ):
             if field in job:
                 finished[field] = job[field]
         from .semantic_gate import note_finished
+
         if job.get("dedup"):
-            finished["dedup"]=job["dedup"]
+            finished["dedup"] = job["dedup"]
             from .semantic_gate import angle
-            finished["dedup_source"]=angle(job["source"])[:340]
-            if job.get("sample"):finished["sample"]=job["sample"]
-        note_finished(self.plugin,url,finished,job["source"])
+
+            finished["dedup_source"] = angle(job["source"])[:340]
+            if job.get("sample"):
+                finished["sample"] = job["sample"]
+        note_finished(self.plugin, url, finished, job["source"])
         state[url] = finished
         self._write(self.learning_path, state)
 
     async def _learning_provider(self, key, targets, platform_id):
         from .learning_config import choose
-        return choose(self.plugin.config,key)
+
+        return choose(self.plugin.config, key)
 
     async def _learn_source(self, url, job, targets, channels, state):
         context = self.plugin.context
         config = self.plugin.config
         platform = job.get("platform", "zhihu")
-        platform_id = str(self.plugin.config.get("zhihu_learning_platform_id") or "").strip()
+        platform_id = str(
+            self.plugin.config.get("zhihu_learning_platform_id") or ""
+        ).strip()
         source = job["source"]
         from .semantic_gate import gate
-        deduper=gate(self.plugin)
-        if await deduper.pre(self,url,job,state):
-            self._finish_learning(url,state,"duplicate_source")
+
+        deduper = gate(self.plugin)
+        if await deduper.pre(self, url, job, state):
+            self._finish_learning(url, state, "duplicate_source")
             return
 
         from .learning_config import choose, instructions
+
         def guidance(key):
-            return instructions(context,config,key)
+            return instructions(context, config, key)
 
         if platform == "bili":
             from .bili_transfer import transfer
             from .wide_screen import prepare
-            await prepare(self,job,state)
-            providers={role:choose(config,"bili_"+role+"_provider")
-                       for role in ("screen","distill","example","exam","reply","judge","verify","creative","retest")}
-            tasks=[t for t in (config.get("style_blind_tasks") or []) if isinstance(t,str) and t.strip() and t.strip()!=guidance("style_bili_control").strip()]
-            status=await transfer(context,job,providers,guidance,tasks or self.style_defaults["style_blind_tasks"],
-                _setting(config.get("style_blind_min_wins"),2,1,3),lambda:self._write(self.learning_path,state),validate_external_style,config)
+
+            await prepare(self, job, state)
+            providers = {
+                role: choose(config, "bili_" + role + "_provider")
+                for role in (
+                    "screen",
+                    "distill",
+                    "example",
+                    "exam",
+                    "reply",
+                    "judge",
+                    "verify",
+                    "creative",
+                    "retest",
+                )
+            }
+            tasks = [
+                t
+                for t in (config.get("style_blind_tasks") or [])
+                if isinstance(t, str)
+                and t.strip()
+                and t.strip() != guidance("style_bili_control").strip()
+            ]
+            status = await transfer(
+                context,
+                job,
+                providers,
+                guidance,
+                tasks or self.style_defaults["style_blind_tasks"],
+                _setting(config.get("style_blind_min_wins"), 2, 1, 3),
+                lambda: self._write(self.learning_path, state),
+                validate_external_style,
+                config,
+            )
             if status:
-                self._finish_learning(url,state,status)
+                self._finish_learning(url, state, status)
                 return
-            sample=job["sample"]
-            gated={"style_adoption","memory_id"}
+            sample = job["sample"]
+            gated = {"style_adoption", "memory_id"}
         else:
             if "screening" not in job:
-                provider = await self._learning_provider("style_screen_provider_id", targets, platform_id)
+                provider = await self._learning_provider(
+                    "style_screen_provider_id", targets, platform_id
+                )
                 job["screening"] = await screen_style(
-                    context, provider, source, instructions=guidance("style_screen_instructions"),
+                    context,
+                    provider,
+                    source,
+                    instructions=guidance("style_screen_instructions"),
                 )
                 self._write(self.learning_path, state)
             if job["screening"]["axis"] == "reject":
                 self._finish_learning(url, state, "screen_rejected")
                 return
             if "sample" not in job:
-                provider = await self._learning_provider("zhihu_learning_provider_id", targets, platform_id)
+                provider = await self._learning_provider(
+                    "zhihu_learning_provider_id", targets, platform_id
+                )
                 sample = await distill_style(
-                    context, provider, source, instructions=guidance("style_distill_instructions"),
-                    screening=job["screening"], example_provider=choose(config,"style_example_provider"),
+                    context,
+                    provider,
+                    source,
+                    instructions=guidance("style_distill_instructions"),
+                    screening=job["screening"],
+                    example_provider=choose(config, "style_example_provider"),
                     example_prompt=guidance("style_example_instructions"),
                 )
                 if sample is not None:
@@ -672,13 +933,25 @@ class ZhihuArchive:
                 return
             gated = {"style_adoption", "memory_id"}
             if "blind_passed" not in job:
-                reply_provider = await self._learning_provider("style_blind_reply_provider_id", targets, platform_id)
-                judge_provider = await self._learning_provider("style_blind_test_provider_id", targets, platform_id)
+                reply_provider = await self._learning_provider(
+                    "style_blind_reply_provider_id", targets, platform_id
+                )
+                judge_provider = await self._learning_provider(
+                    "style_blind_test_provider_id", targets, platform_id
+                )
                 from .partners import choose_questions
-                tasks=choose_questions(config,self.style_defaults,url)
-                minimum_wins = _setting(config.get("style_blind_min_wins"), 2, 1, len(tasks))
+
+                tasks = choose_questions(config, self.style_defaults, url)
+                minimum_wins = _setting(
+                    config.get("style_blind_min_wins"), 2, 1, len(tasks)
+                )
                 outcome = await blind_style_test(
-                    context, reply_provider, judge_provider, sample, tasks=tasks, minimum_wins=minimum_wins,
+                    context,
+                    reply_provider,
+                    judge_provider,
+                    sample,
+                    tasks=tasks,
+                    minimum_wins=minimum_wins,
                     reply_instructions=guidance("style_blind_reply_instructions"),
                     judge_instructions=guidance("style_blind_judge_instructions"),
                 )
@@ -688,72 +961,114 @@ class ZhihuArchive:
             if job["blind_passed"] is not True:
                 self._finish_learning(url, state, "blind_rejected")
                 return
-        if scope(config) not in targets:return
+        if scope(config) not in targets:
+            return
         # Serialize the final check with publication, including concurrent supplement workers.
         async with deduper.adopt:
-            if scope(config) not in targets:return
-            if await deduper.post(url,job):
-                self._finish_learning(url,state,"duplicate_method")
+            if scope(config) not in targets:
                 return
-            await self._publish_checked(url,job,targets,channels,state,gated)
+            if await deduper.post(url, job):
+                self._finish_learning(url, state, "duplicate_method")
+                return
+            await self._publish_checked(url, job, targets, channels, state, gated)
 
-    async def _publish_checked(self,url,job,targets,channels,state,gated):
-        context,config=self.plugin.context,self.plugin.config
-        platform=job.get("platform","zhihu")
-        platform_id=str(config.get("zhihu_learning_platform_id") or "").strip()
-        source,sample=job["source"],job["sample"]
-        if platform=="bili" and "version" not in job:
-            job["version"]=await self.plugin.course.snapshot(url, job, targets)
+    async def _publish_checked(self, url, job, targets, channels, state, gated):
+        context, config = self.plugin.context, self.plugin.config
+        platform = job.get("platform", "zhihu")
+        platform_id = str(config.get("zhihu_learning_platform_id") or "").strip()
+        source, sample = job["source"], job["sample"]
+        if platform == "bili" and "version" not in job:
+            job["version"] = await self.plugin.course.snapshot(url, job, targets)
             self._write(self.learning_path, state)
         if "review_id" in channels:
             for group, progress in targets.items():
                 from .integrations import standalone
+
                 if "review_id" in progress:
-                    if "style_adoption" in progress or not str(progress["review_id"]).startswith("local-") or standalone(context):continue
+                    if (
+                        "style_adoption" in progress
+                        or not str(progress["review_id"]).startswith("local-")
+                        or standalone(context)
+                    ):
+                        continue
                 try:
                     progress["review_id"] = await submit_external_style(
-                        context, group, platform, source["topic"], url, sample,
+                        context,
+                        group,
+                        platform,
+                        source["topic"],
+                        url,
+                        sample,
                     )
                     self._write(self.learning_path, state)
                 except Exception as error:
                     logger.warning(f"外部表达审查提交暂未完成 ({type(error).__name__})")
         for group, progress in targets.items():
             for field in channels:
-                if scope(config)!=group:return
-                if field=="memory_id" and "style_adoption" in channels and progress.get("style_adoption")!="approved":
-                    if progress.get("style_adoption")=="skipped":progress["memory_id"]="skipped"
+                if scope(config) != group:
+                    return
+                if (
+                    field == "memory_id"
+                    and "style_adoption" in channels
+                    and progress.get("style_adoption") != "approved"
+                ):
+                    if progress.get("style_adoption") == "skipped":
+                        progress["memory_id"] = "skipped"
                     continue
                 if field not in gated or field in progress:
                     continue
-                if field=="style_adoption" and "review_id" in progress:
+                if field == "style_adoption" and "review_id" in progress:
                     from .integrations import standalone
-                    if str(progress["review_id"]).startswith("local-")!=standalone(context):
+
+                    if str(progress["review_id"]).startswith("local-") != standalone(
+                        context
+                    ):
                         continue
                 if field == "style_adoption" and "review_id" not in progress:
                     continue
                 try:
                     if field == "style_adoption":
                         record_id = await adopt_external_style(
-                            context, progress["review_id"], group, platform, source["topic"], url, sample,
+                            context,
+                            progress["review_id"],
+                            group,
+                            platform,
+                            source["topic"],
+                            url,
+                            sample,
                             blind_passed=job.get("blind_passed"),
                         )
                     elif group == scope(self.plugin.config):
-                        record_id=await save_public_note(self.plugin,job,url)
+                        record_id = await save_public_note(self.plugin, job, url)
                     else:
                         origin = style_group_origin(context, group, platform_id)
                         record_id = await remember_external_style(
-                            context, group, origin, platform, source["topic"], url,
-                            {**sample,"insight":source.get("insight",""),"targets":source.get("targets",[])},
+                            context,
+                            group,
+                            origin,
+                            platform,
+                            source["topic"],
+                            url,
+                            {
+                                **sample,
+                                "insight": source.get("insight", ""),
+                                "targets": source.get("targets", []),
+                            },
                             blind_passed=job.get("blind_passed"),
                         )
                     progress[field] = record_id
-                    if field=="style_adoption" and record_id=="approved":
-                        publish(self.plugin,url,job)
+                    if field == "style_adoption" and record_id == "approved":
+                        publish(self.plugin, url, job)
                     self._write(self.learning_path, state)
                 except Exception as error:
                     logger.warning(f"外部表达写入暂未完成 ({type(error).__name__})")
-        if all(all(field in progress for field in channels) for progress in targets.values()):
-            status = "blind_rejected" if job.get("blind_passed") is False else "processed"
+        if all(
+            all(field in progress for field in channels)
+            for progress in targets.values()
+        ):
+            status = (
+                "blind_rejected" if job.get("blind_passed") is False else "processed"
+            )
             self._finish_learning(url, state, status)
 
     async def _loop(self):
@@ -762,17 +1077,28 @@ class ZhihuArchive:
                 await self.plugin._defaults()
                 await self.poll_once()
             except Exception as error:
-                logger.warning(f"知乎自动收录遇到配置或本地状态错误 ({type(error).__name__})")
+                logger.warning(
+                    f"知乎自动收录遇到配置或本地状态错误 ({type(error).__name__})"
+                )
             try:
                 self._queue_tieba_learning()
             except Exception as error:
                 logger.warning(f"贴吧表达素材读取暂未完成 ({type(error).__name__})")
             try:
-                self.reviewing=True
-                try:await self._learn_pending()
-                finally:self.reviewing=False
+                self.reviewing = True
+                try:
+                    await self._learn_pending()
+                finally:
+                    self.reviewing = False
             except Exception as error:
-                logger.warning(f"今日多平台学习遇到配置或本地状态错误 ({type(error).__name__})")
-            try:await asyncio.wait_for(self.signal.wait(),max(10,min(600,int(self.plugin.config['learning_poll_seconds']))))
-            except TimeoutError:pass
+                logger.warning(
+                    f"今日多平台学习遇到配置或本地状态错误 ({type(error).__name__})"
+                )
+            try:
+                await asyncio.wait_for(
+                    self.signal.wait(),
+                    max(10, min(600, int(self.plugin.config["learning_poll_seconds"]))),
+                )
+            except TimeoutError:
+                pass
             self.signal.clear()

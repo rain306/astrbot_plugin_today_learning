@@ -11,14 +11,15 @@ from astrbot.api.message_components import Json
 from .integrations import IntegrationError, ShareDocument, read_share
 from .tieba import TiebaError, read_forum, read_thread
 
-
 _HAS_LINK = re.compile(r"https?://", re.IGNORECASE)
 _MAX_FORUMS = 8
 _MAX_POSTS_PER_CYCLE = 8
 
 
 def _configured_list(value):
-    return [str(item).strip() for item in value if item] if isinstance(value, list) else []
+    return (
+        [str(item).strip() for item in value if item] if isinstance(value, list) else []
+    )
 
 
 class AutoArchive:
@@ -51,7 +52,9 @@ class AutoArchive:
         text = (event.message_str or "").lstrip()
         if text.startswith(("/", "／")):
             return
-        if not _HAS_LINK.search(text) and not any(isinstance(part, Json) for part in event.get_messages()):
+        if not _HAS_LINK.search(text) and not any(
+            isinstance(part, Json) for part in event.get_messages()
+        ):
             return
         try:
             self.queue.put_nowait(event)
@@ -101,17 +104,29 @@ class AutoArchive:
                 "(kb_id TEXT NOT NULL, thread_id INTEGER NOT NULL, PRIMARY KEY(kb_id, thread_id))"
             )
             if mark:
-                db.execute("INSERT OR IGNORE INTO tieba_seen VALUES (?, ?)", (kb_id, thread_id))
+                db.execute(
+                    "INSERT OR IGNORE INTO tieba_seen VALUES (?, ?)", (kb_id, thread_id)
+                )
                 return True
-            return db.execute(
-                "SELECT 1 FROM tieba_seen WHERE kb_id = ? AND thread_id = ?", (kb_id, thread_id)
-            ).fetchone() is not None
+            return (
+                db.execute(
+                    "SELECT 1 FROM tieba_seen WHERE kb_id = ? AND thread_id = ?",
+                    (kb_id, thread_id),
+                ).fetchone()
+                is not None
+            )
 
     async def poll_once(self):
         async with self.poll_lock:
             kb_id = self.plugin._knowledge_base_id()
-            forums = list(dict.fromkeys(_configured_list(self.plugin.config.get("tieba_forums"))))[:_MAX_FORUMS]
-            if not self.plugin.config.get("auto_tieba_enabled") or not kb_id or not forums:
+            forums = list(
+                dict.fromkeys(_configured_list(self.plugin.config.get("tieba_forums")))
+            )[:_MAX_FORUMS]
+            if (
+                not self.plugin.config.get("auto_tieba_enabled")
+                or not kb_id
+                or not forums
+            ):
                 return 0
             archived = 0
             reviewed = 0
@@ -132,12 +147,18 @@ class AutoArchive:
                             return archived
                         continue
                     document = ShareDocument(
-                        url=thread.url, platform=f"贴吧 · {thread.forum}吧", title=thread.title,
-                        author="", text=thread.text, content_kind="主帖",
+                        url=thread.url,
+                        platform=f"贴吧 · {thread.forum}吧",
+                        title=thread.title,
+                        author="",
+                        text=thread.text,
+                        content_kind="主帖",
                     )
                     _, success = await self.plugin._persist_document(document, kb_id)
                     if success:
-                        await asyncio.to_thread(self._seen, kb_id, thread.thread_id, True)
+                        await asyncio.to_thread(
+                            self._seen, kb_id, thread.thread_id, True
+                        )
                         archived += 1
                     if reviewed >= _MAX_POSTS_PER_CYCLE:
                         return archived
@@ -153,5 +174,7 @@ class AutoArchive:
                 except Exception as exc:
                     logger.warning(f"群资料库定时读吧失败 ({type(exc).__name__})")
             minutes = self.plugin.config.get("auto_tieba_interval_minutes", 30)
-            interval = max(5, min(minutes, 1440)) * 60 if isinstance(minutes, int) else 1800
+            interval = (
+                max(5, min(minutes, 1440)) * 60 if isinstance(minutes, int) else 1800
+            )
             await asyncio.sleep(interval if active else 30)

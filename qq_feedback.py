@@ -9,21 +9,22 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from astrbot.api import logger
+
 from .integrations import (
     _learning_service,
     _style_review_model,
-    _verified_external_pattern,
     _style_source,
-    validate_external_style,
-    submit_external_style,
+    _verified_external_pattern,
     adopt_external_style,
+    submit_external_style,
+    validate_external_style,
 )
 from .zhihu_learning import (
+    _SUSPECT,
     _generate,
     _model_json,
-    _SUSPECT,
-    distill_style,
     blind_style_test,
+    distill_style,
 )
 
 METHODS = (
@@ -59,8 +60,12 @@ def digest(value):
 
 
 def clean_turn(text):
-    if (not 2<=len(text)<=130 or text.startswith(("/", "!", "#", "／"))
-            or PRIVATE.search(text) or _SUSPECT.search(text)):
+    if (
+        not 2 <= len(text) <= 130
+        or text.startswith(("/", "!", "#", "／"))
+        or PRIVATE.search(text)
+        or _SUSPECT.search(text)
+    ):
         return ""
     return text
 
@@ -115,7 +120,8 @@ class GroupFeedback:
         self.cards = {}
         self.rotation = {}
         from .cooperation import Cooperation
-        self.coop=Cooperation(plugin)
+
+        self.coop = Cooperation(plugin)
 
     def enabled(self):
         return (
@@ -127,7 +133,7 @@ class GroupFeedback:
 
     def start(self):
         if self.enabled() and not self.task:
-            logger.info("群聊反馈采用实时事件，群例句入库=%s",self.coop.examples())
+            logger.info("群聊反馈采用实时事件，群例句入库=%s", self.coop.examples())
             self.task = asyncio.create_task(self.loop())
 
     async def stop(self):
@@ -136,40 +142,64 @@ class GroupFeedback:
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
 
-    async def observe(self,event,*,outgoing=False):
-        if not self.enabled() or event.get_platform_name()!="aiocqhttp":return
-        g=str(event.get_group_id() or "")
-        if g not in self.arc._learning_groups():return
+    async def observe(self, event, *, outgoing=False):
+        if not self.enabled() or event.get_platform_name() != "aiocqhttp":
+            return
+        g = str(event.get_group_id() or "")
+        if g not in self.arc._learning_groups():
+            return
         try:
-            from .public_voice import selected,owner
-            now=int(time.time())
+            from .public_voice import owner, selected
+
+            now = int(time.time())
             self.coop.expire(now)
             if not outgoing and not self.coop.sent.get(g):
                 from astrbot.api.message_components import Reply
-                if not any(isinstance(c,Reply) for c in event.message_obj.message):
-                    if event.unified_msg_origin==self.cfg["zhihu_learning_platform_id"]+":GroupMessage:"+g:
-                        self.coop.previous[g]=str(event.message_obj.message_id or "")
+
+                if not any(isinstance(c, Reply) for c in event.message_obj.message):
+                    if (
+                        event.unified_msg_origin
+                        == self.cfg["zhihu_learning_platform_id"] + ":GroupMessage:" + g
+                    ):
+                        self.coop.previous[g] = str(event.message_obj.message_id or "")
                     return
-            if not await self.plugin.exchange.valid(owner(self.cfg)) or await selected(self.context,event)!=owner(self.cfg):
-                self.coop.sent.pop(g,None)
+            if not await self.plugin.exchange.valid(owner(self.cfg)) or await selected(
+                self.context, event
+            ) != owner(self.cfg):
+                self.coop.sent.pop(g, None)
                 return
             if outgoing:
-                self.coop.outgoing(event,clean_turn,now)
-                self.plugin.weights.sent(event,g,now)
+                self.coop.outgoing(event, clean_turn, now)
+                self.plugin.weights.sent(event, g, now)
             else:
-                visual=''
-                if self.cfg.get('qq_vision') and self.cfg.get('vision_enabled') and self.coop.identity(event):
+                visual = ""
+                if (
+                    self.cfg.get("qq_vision")
+                    and self.cfg.get("vision_enabled")
+                    and self.coop.identity(event)
+                ):
                     from astrbot.api.message_components import Image
+
                     from .vision import describe
-                    images=[x.url for x in event.message_obj.message if isinstance(x,Image) and getattr(x,'url',None)]
+
+                    images = [
+                        x for x in event.message_obj.message if isinstance(x, Image)
+                    ]
                     if images:
-                        try:visual=await asyncio.wait_for(describe(self.plugin,'qq',images),5)
-                        except TimeoutError:pass
-                self.coop.incoming(event,clean_turn,EMPTY,REJECT,now,visual)
-                if self.coop.pending.get(g):self.dirty.add(g)
+                        try:
+                            visual = await asyncio.wait_for(
+                                describe(self.plugin, "qq", images), 5
+                            )
+                        except TimeoutError:
+                            pass
+                self.coop.incoming(event, clean_turn, EMPTY, REJECT, now, visual)
+                if self.coop.pending.get(g):
+                    self.dirty.add(g)
         except Exception as error:
-            self.coop.sent.pop(g,None)
-            logger.warning("群聊反馈已跳过一个缺少关联信息的事件 (%s)",type(error).__name__)
+            self.coop.sent.pop(g, None)
+            logger.warning(
+                "群聊反馈已跳过一个缺少关联信息的事件 (%s)", type(error).__name__
+            )
 
     def save(self):
         tmp = self.file.with_suffix(".tmp")
@@ -185,7 +215,8 @@ class GroupFeedback:
 
     def guidance(self, key):
         from .learning_config import instructions
-        return instructions(self.context,self.cfg,key)
+
+        return instructions(self.context, self.cfg, key)
 
     async def provider(self, key, g):
         return await self.arc._learning_provider(
@@ -194,36 +225,51 @@ class GroupFeedback:
 
     def group_key(self, g):
         from .public_voice import owner
-        return digest(self.cfg["zhihu_learning_platform_id"] + "/" + g + "/" + owner(self.cfg))
+
+        return digest(
+            self.cfg["zhihu_learning_platform_id"] + "/" + g + "/" + owner(self.cfg)
+        )
 
     async def loop(self):
         await asyncio.sleep(6)
         while True:
             self.coop.expire(int(time.time()))
             if self.enabled():
-                try:await self.plugin.weights.reassess()
-                except Exception as e:logger.warning("群内手法复试待续 (%s)",type(e).__name__)
+                try:
+                    await self.plugin.weights.reassess()
+                except Exception as e:
+                    logger.warning("群内手法复试待续 (%s)", type(e).__name__)
                 for g in self.arc._learning_groups():
-                    if g not in self.dirty:continue
+                    if g not in self.dirty:
+                        continue
                     self.dirty.discard(g)
-                    try:await self.scan(g)
+                    try:
+                        await self.scan(g)
                     except Exception as exc:
                         logger.warning(f"群聊反馈暂未完成 ({type(exc).__name__})")
-            await asyncio.sleep(60 * number(self.cfg,"style_feedback_interval",10,120,3))
+            await asyncio.sleep(
+                60 * number(self.cfg, "style_feedback_interval", 10, 120, 3)
+            )
 
     async def scan(self, g):
         from .public_voice import owner
-        if not self.enabled() or g not in self.arc._learning_groups() or not await self.plugin.exchange.valid(owner(self.cfg)):return
+
+        if (
+            not self.enabled()
+            or g not in self.arc._learning_groups()
+            or not await self.plugin.exchange.valid(owner(self.cfg))
+        ):
+            return
         key = self.group_key(g)
         now = int(time.time())
         data = self.state.setdefault(key, {"events": {}, "since": now - 10 * DAY})
         data["checked"] = now
-        data.pop("rows",None)
+        data.pop("rows", None)
         data["events"] = {
             k: v for k, v in data["events"].items() if now - v["at"] < 30 * DAY
         }
         records = data["events"]
-        picks=self.coop.drain(g,now)
+        picks = self.coop.drain(g, now)
         data["eligible"] = len(picks)
         self.save()
         await self.refresh(g, records)
@@ -285,11 +331,11 @@ class GroupFeedback:
         data["finished"] = int(time.time())
         self.save()
         logger.info(
-            f"群聊反馈核对完成，候选 {len(picks)}，已验证手法 {sum(r['status']=='method_verified' for r in records.values())}，已采纳 {sum(r['status'] == 'approved' for r in records.values())}"
+            f"群聊反馈核对完成，候选 {len(picks)}，已验证手法 {sum(r['status'] == 'method_verified' for r in records.values())}，已采纳 {sum(r['status'] == 'approved' for r in records.values())}"
         )
 
     async def assess(self, g, token, item, record, today):
-        model = await self.provider("style_feedback_provider_id",g)
+        model = await self.provider("style_feedback_provider_id", g)
         result = _model_json(
             await _generate(
                 self.context,
@@ -299,8 +345,10 @@ class GroupFeedback:
             ),
             900,
         )
-        try:await self.plugin.weights.apply(token,item)
-        except Exception as exc:logger.warning('视频手法反馈未记分 (%s)',type(exc).__name__)
+        try:
+            await self.plugin.weights.apply(token, item)
+        except Exception as exc:
+            logger.warning("视频手法反馈未记分 (%s)", type(exc).__name__)
         kind, method = classify(result, item)
         record["status"] = kind
         if method:
@@ -327,7 +375,7 @@ class GroupFeedback:
             await self.provider("zhihu_learning_provider_id", g),
             source,
             instructions=self.guidance("style_distill_instructions"),
-            example_provider=await self.provider("style_example_provider",g),
+            example_provider=await self.provider("style_example_provider", g),
             example_prompt=self.guidance("style_example_instructions"),
             screening={"axis": "meme", "evidence": result["anchor"], "reason": method},
         )
@@ -348,7 +396,8 @@ class GroupFeedback:
             record["status"] = "filtered"
             return
         from .partners import choose_questions
-        tasks=choose_questions(self.cfg,self.arc.style_defaults,token)
+
+        tasks = choose_questions(self.cfg, self.arc.style_defaults, token)
         if any(sample["expression"] in t or sample["situation"] in t for t in tasks):
             record["status"] = "overlap"
             return
@@ -364,12 +413,16 @@ class GroupFeedback:
             reply_instructions=self.guidance("style_blind_reply_instructions"),
             judge_instructions=self.guidance("style_blind_judge_instructions"),
         )
-        record["blind"] = {k:v for k,v in outcome.items() if k in ("passed","wins","losses","ties") and type(v) in (int,bool)}
+        record["blind"] = {
+            k: v
+            for k, v in outcome.items()
+            if k in ("passed", "wins", "losses", "ties") and type(v) in (int, bool)
+        }
         if not outcome["passed"]:
             record["status"] = "blind_rejected"
             return
         if not self.coop.examples():
-            record["status"]="method_verified"
+            record["status"] = "method_verified"
             self.save()
             return
         record.update(status="saving", sample=sample)
@@ -398,7 +451,7 @@ class GroupFeedback:
 
     async def refresh(self, g, records):
         if not self.coop.examples():
-            self.cards.pop(g,None)
+            self.cards.pop(g, None)
             return
         from sqlalchemy import select
 
@@ -444,11 +497,16 @@ class GroupFeedback:
         }
         scores = {}
         for record in records:
-            method=record.get("method")
-            age=now-record["at"]
-            if (record["status"]=="method_verified" and record.get("blind",{}).get("passed") is True
-                    and method in METHODS and method not in avoid and 0<=age<30*DAY):
-                scores[method]=scores.get(method,0)+1/(1+age/(7*DAY))
+            method = record.get("method")
+            age = now - record["at"]
+            if (
+                record["status"] == "method_verified"
+                and record.get("blind", {}).get("passed") is True
+                and method in METHODS
+                and method not in avoid
+                and 0 <= age < 30 * DAY
+            ):
+                scores[method] = scores.get(method, 0) + 1 / (1 + age / (7 * DAY))
         for method, stamp, _ in self.cards.get(g, []):
             if method not in avoid and now - stamp < 30 * DAY:
                 scores[method] = scores.get(method, 0) + 1 / (

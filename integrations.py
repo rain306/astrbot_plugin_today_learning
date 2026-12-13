@@ -10,7 +10,6 @@ import httpx
 
 from .catalog import source_url
 
-
 _PARSER = "astrbot_plugin_multi_parser"
 _MEMORY = "astrbot_plugin_livingmemory"
 _LEARNING = "astrbot_plugin_self_learning"
@@ -60,10 +59,15 @@ async def _github_public_metadata(link: str) -> ShareDocument | None:
     if repo in {".", ".."}:
         return None
     endpoint = f"https://api.github.com/repos/{owner}/{repo}"
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "DSH-Link-Library"}
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "DSH-Link-Library",
+    }
     try:
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
-            response = await client.get(endpoint, headers=headers, follow_redirects=False)
+            response = await client.get(
+                endpoint, headers=headers, follow_redirects=False
+            )
         response.raise_for_status()
         data = response.json()
     except (httpx.HTTPError, ValueError):
@@ -92,7 +96,8 @@ async def _parse_context(event, supplied_link, messages, share_tool, contracts):
         return messages.extract_context(event)
 
     source = messages.context_from_segments(
-        reply.chain or [], reply.message_str or reply.text or "",
+        reply.chain or [],
+        reply.message_str or reply.text or "",
     )
     if not _share_urls(source) and event.get_platform_name() == "aiocqhttp":
         reply_id = str(reply.id)
@@ -100,7 +105,10 @@ async def _parse_context(event, supplied_link, messages, share_tool, contracts):
             raise IntegrationError("无法读取这条引用消息。")
         params = {"self_id": event.get_self_id()} if event.get_self_id() else {}
         raw = await share_tool.OneBotGateway.call(
-            event, "get_msg", message_id=int(reply_id), **params,
+            event,
+            "get_msg",
+            message_id=int(reply_id),
+            **params,
         )
         if not isinstance(raw, dict) or not share_tool._same_chat(raw, event):
             raise IntegrationError("无法读取当前会话里的这条引用消息。")
@@ -122,7 +130,9 @@ async def read_share(context, event, supplied_link: str = "") -> ShareDocument:
     source = await _parse_context(event, supplied_link, messages, share_tool, contracts)
     urls = _share_urls(source)
     if len(urls) != 1:
-        raise IntegrationError("请提交一个支持的分享链接，或回复一条只含一个分享的消息。")
+        raise IntegrationError(
+            "请提交一个支持的分享链接，或回复一条只含一个分享的消息。"
+        )
     link = source_url(urls[0])
     if not link:
         raise IntegrationError("来源链接格式不正确。")
@@ -139,20 +149,31 @@ async def read_share(context, event, supplied_link: str = "") -> ShareDocument:
                         if result.diagnostics.skipped:
                             continue
                         if result.diagnostics.error:
-                            raise IntegrationError("该分享未能解析，请检查平台登录和链接是否可读。")
+                            raise IntegrationError(
+                                "该分享未能解析，请检查平台登录和链接是否可读。"
+                            )
                         content = result.content
-                        body = "\n\n".join(dict.fromkeys(
-                            line.strip() for line in result.visible_text_lines if line.strip()
-                        ))
+                        body = "\n\n".join(
+                            dict.fromkeys(
+                                line.strip()
+                                for line in result.visible_text_lines
+                                if line.strip()
+                            )
+                        )
                         if not (content.title.strip() or body):
                             if result.platform.strip().casefold() == "github":
                                 github_document = await _github_public_metadata(link)
                                 if github_document is not None:
                                     return github_document
-                            raise IntegrationError("这条分享没有取到可收录的标题或文字。")
+                            raise IntegrationError(
+                                "这条分享没有取到可收录的标题或文字。"
+                            )
                         return ShareDocument(
-                            url=link, platform=result.platform, title=content.title.strip(),
-                            author=content.author.strip(), text=body,
+                            url=link,
+                            platform=result.platform,
+                            title=content.title.strip(),
+                            author=content.author.strip(),
+                            text=body,
                             content_kind=content.content_type or "分享",
                         )
                     finally:
@@ -179,9 +200,13 @@ async def upload_knowledge(context, kb_id: str, filename: str, markdown: str) ->
         return doc_id
     try:
         doc = await kb.upload_document(
-            filename, markdown.encode("utf-8"), "md",
+            filename,
+            markdown.encode("utf-8"),
+            "md",
             chunk_size=kb.kb.chunk_size or 512,
-            chunk_overlap=kb.kb.chunk_overlap if kb.kb.chunk_overlap is not None else 50,
+            chunk_overlap=kb.kb.chunk_overlap
+            if kb.kb.chunk_overlap is not None
+            else 50,
         )
     except Exception:
         if doc_id := await existing_id():
@@ -214,11 +239,15 @@ async def remember_note(context, event, note: str, link: str) -> str:
     if link:
         note = f"{note}\n来源 {link}"
     memory_id = await delegate(
-        group_id=_group_id(event), sender_id=str(event.get_sender_id()),
-        content=note, unified_origin=event.unified_msg_origin,
+        group_id=_group_id(event),
+        sender_id=str(event.get_sender_id()),
+        content=note,
+        unified_origin=event.unified_msg_origin,
     )
     if not memory_id:
-        raise IntegrationError("LivingMemory 未保存这条记忆，请检查该群的记忆权限和委托状态。")
+        raise IntegrationError(
+            "LivingMemory 未保存这条记忆，请检查该群的记忆权限和委托状态。"
+        )
     return f"已记入当前群的 LivingMemory（编号 {memory_id}）。"
 
 
@@ -233,10 +262,14 @@ async def add_style_sample(context, event, text: str) -> str:
     try:
         service._validate_sample(situation, expression)
     except ValueError:
-        raise IntegrationError("样例未通过自学习插件的语料检查。可使用「场景 => 表达」格式。") from None
+        raise IntegrationError(
+            "样例未通过自学习插件的语料检查。可使用「场景 => 表达」格式。"
+        ) from None
     review_id = await save_review(
-        group_id=_group_id(event), situation=situation,
-        expression=expression, content=text,
+        group_id=_group_id(event),
+        situation=situation,
+        expression=expression,
+        content=text,
     )
     if not review_id:
         raise IntegrationError("自学习插件未保存这条风格审查记录。")
@@ -267,29 +300,69 @@ def _style_source(platform, topic, url):
 
 
 def standalone(context):
-    e=context.get_registered_star(_LEARNING)
-    if e is None or not e.activated:return True
-    service=getattr(getattr(e,'star_cls',None),'remember_service',None)
-    if service is None:return True
-    db=getattr(service,'_db',None)
-    if not all(callable(getattr(service,name,None)) for name in ('_validate_sample','_build_few_shots')):return True
-    if not all(callable(getattr(db,name,None)) for name in ('get_session','create_style_learning_review')):return True
-    try:_style_review_model(context)
-    except (ImportError,AttributeError,IntegrationError):return True
+    e = context.get_registered_star(_LEARNING)
+    if e is None or not e.activated:
+        return True
+    service = getattr(getattr(e, "star_cls", None), "remember_service", None)
+    if service is None:
+        return True
+    db = getattr(service, "_db", None)
+    if not all(
+        callable(getattr(service, name, None))
+        for name in ("_validate_sample", "_build_few_shots")
+    ):
+        return True
+    if not all(
+        callable(getattr(db, name, None))
+        for name in ("get_session", "create_style_learning_review")
+    ):
+        return True
+    # The upstream public context service is read-only. Never attempt an
+    # approval if the installed review schema lacks the conditional-write fields.
+    try:
+        review = _style_review_model(context)
+        if not all(
+            hasattr(review, key)
+            for key in (
+                "id",
+                "group_id",
+                "type",
+                "status",
+                "metadata_",
+                "learned_patterns",
+                "few_shots_content",
+                "reviewer_comment",
+                "review_time",
+            )
+        ):
+            return True
+    except (ImportError, AttributeError, IntegrationError):
+        return True
     return False
 
-def local_id(group,platform,topic,url,sample):
+
+def local_id(group, platform, topic, url, sample):
     import hashlib
-    content=json.dumps([group,platform,topic,url,sample],sort_keys=True)
-    return "local-"+hashlib.sha256(content.encode()).hexdigest()[:24]
+
+    content = json.dumps([group, platform, topic, url, sample], sort_keys=True)
+    return "local-" + hashlib.sha256(content.encode()).hexdigest()[:24]
+
 
 def validate_external_style(context, sample):
     if standalone(context):
         from .qq_feedback import PRIVATE
-        if any(not isinstance(sample.get(k),str) or not 1<=len(sample[k].strip())<=240 or PRIVATE.search(sample[k]) for k in ('situation','expression','technique')):
+
+        if any(
+            not isinstance(sample.get(k), str)
+            or not 1 <= len(sample[k].strip()) <= 240
+            or PRIVATE.search(sample[k])
+            for k in ("situation", "expression", "technique")
+        ):
             raise IntegrationError("样例格式不适合公开学习。")
         return
-    _learning_service(context)._validate_sample(sample["situation"], sample["expression"])
+    _learning_service(context)._validate_sample(
+        sample["situation"], sample["expression"]
+    )
 
 
 def _style_review_model(context):
@@ -300,15 +373,30 @@ def _style_review_model(context):
 
 def _verified_external_pattern(row, service, source):
     try:
-        metadata = json.loads(row.metadata_) if isinstance(row.metadata_, str) else row.metadata_
-        patterns = json.loads(row.learned_patterns) if isinstance(row.learned_patterns, str) else row.learned_patterns
+        metadata = (
+            json.loads(row.metadata_)
+            if isinstance(row.metadata_, str)
+            else row.metadata_
+        )
+        patterns = (
+            json.loads(row.learned_patterns)
+            if isinstance(row.learned_patterns, str)
+            else row.learned_patterns
+        )
         if not isinstance(metadata, dict) or any(
             metadata.get(key) != value for key, value in source.items()
         ):
             return None
-        if not isinstance(patterns, list) or len(patterns) != 1 or not isinstance(patterns[0], dict):
+        if (
+            not isinstance(patterns, list)
+            or len(patterns) != 1
+            or not isinstance(patterns[0], dict)
+        ):
             return None
-        situation, expression = patterns[0].get("situation"), patterns[0].get("expression")
+        situation, expression = (
+            patterns[0].get("situation"),
+            patterns[0].get("expression"),
+        )
         if not isinstance(situation, str) or not isinstance(expression, str):
             return None
         service._validate_sample(situation, expression)
@@ -319,7 +407,9 @@ def _verified_external_pattern(row, service, source):
 
 
 def _matches_external_review(row, service, platform, topic, url, sample):
-    pattern = _verified_external_pattern(row, service, _style_source(platform, topic, url))
+    pattern = _verified_external_pattern(
+        row, service, _style_source(platform, topic, url)
+    )
     return pattern is not None and (
         sample is None or pattern == (sample["situation"], sample["expression"])
     )
@@ -327,45 +417,63 @@ def _matches_external_review(row, service, platform, topic, url, sample):
 
 async def submit_external_style(context, group_id, platform, topic, url, sample):
     if group_id.startswith("persona:") and standalone(context):
-        validate_external_style(context,sample)
-        return local_id(group_id,platform,topic,url,sample)
+        validate_external_style(context, sample)
+        return local_id(group_id, platform, topic, url, sample)
     from sqlalchemy import select
 
     service = _learning_service(context)
     review = _style_review_model(context)
     async with service._db.get_session() as session:
-        result = await session.execute(select(review).where(
-            review.group_id == group_id,
-            review.type == "style_learning",
-            review.metadata_.contains(url, autoescape=True),
-        ).order_by(review.id))
+        result = await session.execute(
+            select(review)
+            .where(
+                review.group_id == group_id,
+                review.type == "style_learning",
+                review.metadata_.contains(url, autoescape=True),
+            )
+            .order_by(review.id)
+        )
         for row in result.scalars():
             if _matches_external_review(row, service, platform, topic, url, sample):
                 return str(row.id)
 
     situation, expression = sample["situation"], sample["expression"]
     label = "群聊反馈" if platform == "qq" else f"{STYLE_SOURCES[platform][1]}公开素材"
-    review_id = await service._db.create_style_learning_review({
-        "type": "style_learning",
-        "group_id": group_id,
-        "timestamp": time.time(),
-        "learned_patterns": [{
-            "situation": situation, "expression": expression, "weight": 1.0, "confidence": 0.65,
-        }],
-        "few_shots_content": service._build_few_shots(situation, expression),
-        "description": f"{label} · {topic} · {sample['technique']}",
-        "metadata": _style_source(platform, topic, url),
-    })
+    review_id = await service._db.create_style_learning_review(
+        {
+            "type": "style_learning",
+            "group_id": group_id,
+            "timestamp": time.time(),
+            "learned_patterns": [
+                {
+                    "situation": situation,
+                    "expression": expression,
+                    "weight": 1.0,
+                    "confidence": 0.65,
+                }
+            ],
+            "few_shots_content": service._build_few_shots(situation, expression),
+            "description": f"{label} · {topic} · {sample['technique']}",
+            "metadata": _style_source(platform, topic, url),
+        }
+    )
     if not review_id:
         raise IntegrationError("自学习未保存外部表达审查。")
     return str(review_id)
 
 
-async def adopt_external_style(context, review_id, group_id, platform, topic, url, sample, *, blind_passed):
+async def adopt_external_style(
+    context, review_id, group_id, platform, topic, url, sample, *, blind_passed
+):
     """Publish a verified review to the native group-scoped few-shot pool."""
     if group_id.startswith("persona:") and standalone(context):
-        validate_external_style(context,sample)
-        return "approved" if blind_passed is True and review_id==local_id(group_id,platform,topic,url,sample) else "skipped"
+        validate_external_style(context, sample)
+        return (
+            "approved"
+            if blind_passed is True
+            and review_id == local_id(group_id, platform, topic, url, sample)
+            else "skipped"
+        )
     from sqlalchemy import select, update
 
     if blind_passed is not True or not re.fullmatch(r"[1-9][0-9]*", str(review_id)):
@@ -380,19 +488,28 @@ async def adopt_external_style(context, review_id, group_id, platform, topic, ur
     async with service._db.get_session() as session:
         result = await session.execute(select(review).where(*scope))
         row = result.scalar_one_or_none()
-        if (row is None or row.status not in {"pending", "approved"}
-                or not _matches_external_review(row, service, platform, topic, url, sample)):
+        if (
+            row is None
+            or row.status not in {"pending", "approved"}
+            or not _matches_external_review(row, service, platform, topic, url, sample)
+        ):
             return "skipped"
         if row.status == "approved":
             return "approved"
         result = await session.execute(
-            update(review).where(
+            update(review)
+            .where(
                 *scope,
                 review.status == "pending",
                 review.metadata_ == row.metadata_,
                 review.learned_patterns == row.learned_patterns,
                 review.few_shots_content == row.few_shots_content,
-            ).values(status="approved", reviewer_comment=f"{STYLE_SOURCES[platform][1]}盲评通过后自动采纳", review_time=time.time())
+            )
+            .values(
+                status="approved",
+                reviewer_comment=f"{STYLE_SOURCES[platform][1]}盲评通过后自动采纳",
+                review_time=time.time(),
+            )
         )
         if result.rowcount != 1:
             raise IntegrationError("外部表达审查记录已变更，将重新核对。")
@@ -401,7 +518,8 @@ async def adopt_external_style(context, review_id, group_id, platform, topic, ur
 
 
 async def approved_external_pattern(context, group_id, platforms):
-    if standalone(context):return None
+    if standalone(context):
+        return None
     from sqlalchemy import or_, select
 
     service = _learning_service(context)
@@ -410,20 +528,34 @@ async def approved_external_pattern(context, group_id, platforms):
     if not sources:
         return None
     async with service._db.get_session() as session:
-        result = await session.execute(select(review).where(
-            review.group_id == group_id,
-            review.type == "style_learning",
-            review.status == "approved",
-            or_(*(review.metadata_.contains(source, autoescape=True) for source in sources)),
-        ).order_by(review.review_time.desc(), review.id.desc()).limit(4))
+        result = await session.execute(
+            select(review)
+            .where(
+                review.group_id == group_id,
+                review.type == "style_learning",
+                review.status == "approved",
+                or_(
+                    *(
+                        review.metadata_.contains(source, autoescape=True)
+                        for source in sources
+                    )
+                ),
+            )
+            .order_by(review.review_time.desc(), review.id.desc())
+            .limit(4)
+        )
         for row in result.scalars():
             for source in sources:
-                if pattern := _verified_external_pattern(row, service, {"source": source}):
+                if pattern := _verified_external_pattern(
+                    row, service, {"source": source}
+                ):
                     return pattern
     return None
 
 
-async def remember_external_style(context, group_id, origin, platform, topic, url, sample, *, blind_passed):
+async def remember_external_style(
+    context, group_id, origin, platform, topic, url, sample, *, blind_passed
+):
     if blind_passed is not True:
         raise IntegrationError("外部表达样例尚未通过盲测。")
     service = _learning_service(context)
@@ -440,29 +572,43 @@ async def remember_external_style(context, group_id, origin, platform, topic, ur
         raise IntegrationError("LivingMemory 尚未就绪。")
     get_config = service._livingmemory_config_getter(plugin)
     allowed = service._is_livingmemory_allowed(
-        get_config, group_id=group_id, sender_id="", unified_origin=origin,
+        get_config,
+        group_id=group_id,
+        sender_id="",
+        unified_origin=origin,
     )
     if isawaitable(allowed):
         allowed = await allowed
     if not allowed:
         raise IntegrationError("LivingMemory 未授权保存此群的外部表达笔记。")
     session_id = service._resolve_livingmemory_session_id(
-        plugin=plugin, group_id=group_id, unified_origin=origin, sender_id="",
+        plugin=plugin,
+        group_id=group_id,
+        unified_origin=origin,
+        sender_id="",
     )
     if isawaitable(session_id):
         session_id = await session_id
     if session_id != origin:
         raise IntegrationError("LivingMemory 当前会话范围与今日多平台学习群不一致。")
-    persona_id = await service._resolve_livingmemory_persona_id(group_id=group_id, unified_origin=origin)
+    persona_id = await service._resolve_livingmemory_persona_id(
+        group_id=group_id, unified_origin=origin
+    )
     if get_config("filtering_settings.use_persona_filtering", True) and not persona_id:
         raise IntegrationError("LivingMemory 未找到此群使用的人格。")
     label = STYLE_SOURCES[platform][1]
     note = f"外部表达素材（{label} · {topic}）。手法：{sample['technique']}\n来源 {url}"
-    if platform=="bili":
+    if platform == "bili":
         note = f"视频创作参考（{topic}），非真实经历。{sample['insight']}\n来源 {url}"
     memory_id = await engine.add_memory(
-        note, session_id=session_id, persona_id=persona_id, importance=0.55,
-        metadata={**_style_source(platform, topic, url), "category": "external_style_idea"},
+        note,
+        session_id=session_id,
+        persona_id=persona_id,
+        importance=0.55,
+        metadata={
+            **_style_source(platform, topic, url),
+            "category": "external_style_idea",
+        },
     )
     if not memory_id:
         raise IntegrationError("LivingMemory 未保存外部表达笔记。")

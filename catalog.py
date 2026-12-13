@@ -9,12 +9,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-
 MAX_TEXT_CHARS = 60_000
 PUBLIC_QUERY_KEYS = {
-    "__biz", "mid", "idx", "sn", "id", "aid", "bvid", "aweme_id",
-    "illust_id", "book_id", "feed_id", "post_id", "real_oid", "tid",
-    "appid", "cellid", "subid", "topicId", "article_id", "p", "v", "q",
+    "__biz",
+    "mid",
+    "idx",
+    "sn",
+    "id",
+    "aid",
+    "bvid",
+    "aweme_id",
+    "illust_id",
+    "book_id",
+    "feed_id",
+    "post_id",
+    "real_oid",
+    "tid",
+    "appid",
+    "cellid",
+    "subid",
+    "topicId",
+    "article_id",
+    "p",
+    "v",
+    "q",
 }
 
 
@@ -30,7 +48,7 @@ def source_url(url: str) -> str:
         or not parts.hostname
         or parts.username is not None
         or parts.password is not None
-        or any(char.isspace() or char in '<>\\' for char in parts.netloc + parts.path)
+        or any(char.isspace() or char in "<>\\" for char in parts.netloc + parts.path)
     ):
         return ""
     host = parts.hostname
@@ -39,10 +57,13 @@ def source_url(url: str) -> str:
     if port and (parts.scheme, port) not in {("http", 80), ("https", 443)}:
         host = f"{host}:{port}"
     parameters = [
-        (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
         if key in PUBLIC_QUERY_KEYS
     ]
-    return urlunsplit((parts.scheme, host, parts.path or "/", urlencode(parameters), ""))
+    return urlunsplit(
+        (parts.scheme, host, parts.path or "/", urlencode(parameters), "")
+    )
 
 
 def _one_line(text: str, limit: int = 240) -> str:
@@ -119,7 +140,9 @@ class Catalog:
 
     def imported_document(self, kb_id: str, filename: str) -> str | None:
         try:
-            receipt = json.loads(self._receipt(kb_id, filename).read_text(encoding="utf-8"))
+            receipt = json.loads(
+                self._receipt(kb_id, filename).read_text(encoding="utf-8")
+            )
         except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
             return None
         document_id = receipt.get("document_id") if isinstance(receipt, dict) else None
