@@ -216,6 +216,8 @@ class ZhihuArchive:
         self.tieba_inbox = directory / "tieba-style-inbox"
         self.style_defaults = plugin.learning_defaults
         self.task: asyncio.Task | None = None
+        self.signal=asyncio.Event()
+        self.reviewing=False
 
     def start(self):
         if self.task is None or self.task.done():
@@ -409,12 +411,12 @@ class ZhihuArchive:
     @staticmethod
     def _learning_capacity(state, platform):
         return MAX_PENDING_LEARNING - sum(
-            "source" in job and job.get("platform", "zhihu") == platform and (platform!="bili" or job.get("online_v3")) for job in state.values()
+            "source" in job and job.get("platform", "zhihu") == platform and (platform!="bili" or job.get("video_key")) for job in state.values()
         )
 
     def _daily_learning_limit(self, platform):
         if platform == "bili":
-            return _setting(self.plugin.config.get("bili_learning_daily_limit"),3,0,24)
+            return max(0,int(self.plugin.config.get("bili_learning_daily_limit",0)))
         return _setting(
             self.plugin.config.get(f"{platform}_learning_daily_limit"),
             LEARNING_DAILY_DEFAULTS[platform], 0, 24,
@@ -474,7 +476,11 @@ class ZhihuArchive:
         if not platforms or not groups or not channels:
             return
         if "bili" in platforms:
-            self.plugin.course.enqueue()
+            try:
+                self.plugin.course.enqueue()
+                await self.plugin.course.finish()
+            except Exception as e:
+                logger.warning("视频归档检查暂停 (%s)",type(e).__name__)
         state = self._read(self.learning_path)
 
         current = time.time()
@@ -486,9 +492,12 @@ class ZhihuArchive:
             if platform in used and job.get("learning_day") == today:
                 used[platform] += 1
         selected = 0
-        for url, job in state.items():
+        # Drain the older text queues too when a video adds hundreds of clips.
+        pending=[(u,j) for u,j in state.items() if 'source' in j]
+        pending.sort(key=lambda pair: (pair[1].get('platform')=='bili',bool(pair[1].get('format_recheck'))))
+        for url, job in pending:
             platform = job.get("platform", "zhihu")
-            if ("source" not in job or not limit.get(platform)
+            if (platform not in limit or (platform!='bili' and not limit[platform])
                     or current < job.get("retry_at", 0)):
                 continue
             targets = {
@@ -506,7 +515,7 @@ class ZhihuArchive:
                 continue
             use_channels = channels
             if platform == "bili":
-                if not job.get("online_v3") or not self.plugin.course.valid(url, job) or "style_adoption" not in channels:
+                if not job.get("video_key") or not self.plugin.course.valid(url, job) or "style_adoption" not in channels:
                     continue
                 if not set(job["targets"]) & {"expression","multi_turn","retort","initiate","persona"}:
                     use_channels = [c for c in channels if c=="memory_id"]
@@ -517,25 +526,55 @@ class ZhihuArchive:
                 self._finish_learning(url, state)
                 continue
             attempts = job.get("attempts", 0)
-            if attempts >= MAX_LEARNING_ATTEMPTS:
+            if platform=="bili" and job.get("held"):continue
+            if platform=="bili" and attempts>=1+max(0,int(self.plugin.config["bili_retry"])):
+                job["held"]=True
+                self._write(self.learning_path,state)
+                continue
+            if platform!="bili" and attempts >= MAX_LEARNING_ATTEMPTS:
                 self._finish_learning(url, state, "retry_exhausted")
                 continue
             if selected >= MAX_LEARNING_PER_SCAN:
                 break
             if job.get("learning_day") != today:
-                if used[platform] >= limit[platform]:
+                if limit[platform] and used[platform] >= limit[platform]:
                     continue
                 job["learning_day"] = today
                 used[platform] += 1
             selected += 1
+            from .spending import BudgetWait
             job["attempts"] = attempts + 1
             job["retry_at"] = current + LEARNING_RETRY_SECONDS
             self._write(self.learning_path, state)
             try:
-                async with asyncio.timeout(480):
-                    await self._learn_source(url, job, targets, use_channels, state)
+                if platform=="bili":
+                    from .video_store import owner_dir,measure
+                    folder=owner_dir(self.plugin.catalog.directory,job['video_owner'])/job['video_key']
+                    with measure(folder,self.plugin.config):
+                        async with asyncio.timeout(max(900,32*int(self.plugin.config['bili_review_timeout']))):
+                            await self._learn_source(url,job,targets,use_channels,state)
+                    if "source" in state[url]:
+                        job["retry_at"]=time.time()+max(10,int(self.plugin.config["bili_retry_gap"]))
+                        self._write(self.learning_path,state)
+                else:
+                    async with asyncio.timeout(480):
+                        await self._learn_source(url, job, targets, use_channels, state)
+            except BudgetWait:
+                job["attempts"]=attempts
+                job.pop("retry_at",None)
+                self._write(self.learning_path,state)
+                break
             except Exception as error:
+                if platform=="bili":
+                    job['retry_at']=time.time()+max(10,int(self.plugin.config['bili_retry_gap']))
+                    if isinstance(error,ValueError) and str(error)=='invalid model JSON':
+                        job['format_recheck']=True
+                    job['error']=type(error).__name__
+                    self._write(self.learning_path,state)
                 logger.warning(f"表达学习暂未完成 ({type(error).__name__})")
+            finally:
+                if platform=="bili" and limit[platform] and self.plugin.config.get("bili_wide_screen"):
+                    used[platform]=sum(j.get("platform")=="bili" and j.get("learning_day")==today for j in state.values())
 
     def _finish_learning(self, url, state, status="processed"):
         job = state[url]
@@ -549,12 +588,23 @@ class ZhihuArchive:
                     if k in job["screening"]:
                         finished["screening"][k] = job["screening"][k]
         if job.get("platform")=="bili":
-            for key in ("evaluation","sample","filter_reason","providers","transfer_check","model_roles"):
+            for key in ("wide_meta","evaluation","sample","filter_reason","providers","transfer_check","model_roles","derivation","control_review","creative_attempted","video_key","video_owner","origin","permalink","previous_assessment","attempts"):
                 if key in job:
                     finished[key]=job[key]
+            if job.get("wide_meta") and finished.get("model_roles"):
+                info=job["wide_meta"]
+                finished["model_roles"]={**finished["model_roles"],"screen":{"model":info["model"],"effort":info["effort"]}}
+                finished["providers"]=[info["model"],*finished.get("providers",[])[1:]]
         for field in ("platform", "blind_passed", "blind_counts", "learning_day", "fingerprint", "targets", "version"):
             if field in job:
                 finished[field] = job[field]
+        from .semantic_gate import note_finished
+        if job.get("dedup"):
+            finished["dedup"]=job["dedup"]
+            from .semantic_gate import angle
+            finished["dedup_source"]=angle(job["source"])[:340]
+            if job.get("sample"):finished["sample"]=job["sample"]
+        note_finished(self.plugin,url,finished,job["source"])
         state[url] = finished
         self._write(self.learning_path, state)
 
@@ -568,6 +618,11 @@ class ZhihuArchive:
         platform = job.get("platform", "zhihu")
         platform_id = str(self.plugin.config.get("zhihu_learning_platform_id") or "").strip()
         source = job["source"]
+        from .semantic_gate import gate
+        deduper=gate(self.plugin)
+        if await deduper.pre(self,url,job,state):
+            self._finish_learning(url,state,"duplicate_source")
+            return
 
         from .learning_config import choose, instructions
         def guidance(key):
@@ -575,11 +630,13 @@ class ZhihuArchive:
 
         if platform == "bili":
             from .bili_transfer import transfer
+            from .wide_screen import prepare
+            await prepare(self,job,state)
             providers={role:choose(config,"bili_"+role+"_provider")
-                       for role in ("screen","distill","example","exam","reply","judge","verify")}
+                       for role in ("screen","distill","example","exam","reply","judge","verify","creative","retest")}
             tasks=[t for t in (config.get("style_blind_tasks") or []) if isinstance(t,str) and t.strip() and t.strip()!=guidance("style_bili_control").strip()]
             status=await transfer(context,job,providers,guidance,tasks or self.style_defaults["style_blind_tasks"],
-                _setting(config.get("style_blind_min_wins"),2,1,3),lambda:self._write(self.learning_path,state),validate_external_style)
+                _setting(config.get("style_blind_min_wins"),2,1,3),lambda:self._write(self.learning_path,state),validate_external_style,config)
             if status:
                 self._finish_learning(url,state,status)
                 return
@@ -632,6 +689,19 @@ class ZhihuArchive:
                 self._finish_learning(url, state, "blind_rejected")
                 return
         if scope(config) not in targets:return
+        # Serialize the final check with publication, including concurrent supplement workers.
+        async with deduper.adopt:
+            if scope(config) not in targets:return
+            if await deduper.post(url,job):
+                self._finish_learning(url,state,"duplicate_method")
+                return
+            await self._publish_checked(url,job,targets,channels,state,gated)
+
+    async def _publish_checked(self,url,job,targets,channels,state,gated):
+        context,config=self.plugin.context,self.plugin.config
+        platform=job.get("platform","zhihu")
+        platform_id=str(config.get("zhihu_learning_platform_id") or "").strip()
+        source,sample=job["source"],job["sample"]
         if platform=="bili" and "version" not in job:
             job["version"]=await self.plugin.course.snapshot(url, job, targets)
             self._write(self.learning_path, state)
@@ -698,7 +768,11 @@ class ZhihuArchive:
             except Exception as error:
                 logger.warning(f"贴吧表达素材读取暂未完成 ({type(error).__name__})")
             try:
-                await self._learn_pending()
+                self.reviewing=True
+                try:await self._learn_pending()
+                finally:self.reviewing=False
             except Exception as error:
                 logger.warning(f"今日多平台学习遇到配置或本地状态错误 ({type(error).__name__})")
-            await asyncio.sleep(60)
+            try:await asyncio.wait_for(self.signal.wait(),max(10,min(600,int(self.plugin.config['learning_poll_seconds']))))
+            except TimeoutError:pass
+            self.signal.clear()

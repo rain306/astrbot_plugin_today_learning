@@ -83,4 +83,4 @@ async def collect(p):
                     dump(hist,state)
                 logger.info('贴吧采样 %s 进入筛选 %s',board,bool(best))
         except Exception as exc:logger.warning('公开对话采样暂不可用 (%s)',type(exc).__name__)
-        await asyncio.sleep(25)
+        await asyncio.sleep(max(5,min(45,int(cfg.get("tieba_poll_seconds",25)))))

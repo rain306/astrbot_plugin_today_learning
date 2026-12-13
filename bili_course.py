@@ -101,64 +101,24 @@ class Reader:
             if not BV.fullmatch(bv) or (kind=='uid' and str(r.get('mid',value))!=value):continue
             out[bv]={'title':text(r.get('title')),'intro':text(r.get('description') or r.get('desc'),150)}
         return list(out.items())[:limit]
-    async def subtitles(self,v,cid):
-        sub=await v.get_subtitle(cid=cid)
-        tracks=sorted((t for t in (sub or {}).get('subtitles',[]) if 'zh' in str(t.get('lan')) and t.get('subtitle_url')),key=lambda t:str(t.get('lan')).startswith('ai-'))
-        if not tracks:return []
-        url=tracks[0]['subtitle_url']
-        if url.startswith('//'):url='https:'+url
-        u=urlsplit(url)
-        if u.scheme!='https' or u.hostname!=u.netloc or not u.netloc.endswith(('.hdslb.com','.bilibili.com','.biliapi.net','.bilivideo.com')):return []
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12),cookie_jar=aiohttp.DummyCookieJar()) as s:
-            async with s.get(url,allow_redirects=False) as r:
-                if r.status!=200:return []
-                blob=bytearray()
-                async for chunk in r.content.iter_chunked(32768):
-                    blob.extend(chunk)
-                    if len(blob)>3_000_000:raise ValueError('subtitle length')
-        return [(int(float(x['from'])),'字幕',text(x.get('content'),110)) for x in json.loads(blob).get('body',[])[:5000]]
-    async def reactions(self,v,cid):
-        xml=await v.get_danmaku_xml(cid=cid)
-        return [(int(float(m[1])),'弹幕',text(m[2],65)) for m in re.finditer(r'<d p="([0-9.]+),[^"]{1,320}">([^<]{1,280})</d>',xml[:1500000])][:500]
-    async def comments(self,aid):
+    async def comment_page(self,aid,page):
         from bilibili_api import comment
-        result=await comment.get_comments(aid,comment.CommentResourceType.VIDEO,order=comment.OrderType.LIKE,credential=self.credential)
-        self.pictures=[v['img_src'] for r in (result.get('replies') or [])[:10] for v in ((r.get('content') or {}).get('pictures') or []) if isinstance(v,dict) and v.get('img_src')][:8]
-        return [(0,'热评',(text((r.get('content') or {}).get('message'),120))) for r in (result.get('replies') or [])[:10]]
-    async def evidence(self,bv,page,uid=''):
-        info=await self.info(bv)
-        if uid and str(info['owner']['mid'])!=str(uid):raise ValueError('UID mismatch')
-        part=next((p for p in info.get('pages',[]) if int(p['page'])==page),None)
-        if not part:raise ValueError('P mismatch')
-        self.cover=info.get('pic');self.pictures=[]
-        cid=int(part['cid']);v=self.video(bv)
-        by_time=[];comments=[];unavailable=[]
-        for label,method,args,out in [('字幕',self.subtitles,(v,cid),by_time),('弹幕',self.reactions,(v,cid),by_time),('热评',self.comments,(int(info['aid']),),comments)]:
-            try:
-                batch=await asyncio.wait_for(method(*args),22)
-                out.extend(x for x in batch if len(x[2])>=2 and not _SUSPECT.search(x[2]))
-            except Exception as exc:
-                unavailable.append(label)
-                logger.info('视频材料 %s 不可用 (%s)',label,type(exc).__name__)
-        by_time.sort(key=lambda x:x[0])
-        if len(by_time)>180:
-            step=(len(by_time)-15)/11
-            by_time=[v for i in range(12) for v in by_time[round(i*step):round(i*step)+15]]
-        rows=list(dict.fromkeys(by_time+comments))
-        if len(rows)<2 and unavailable:raise ValueError('insufficient evidence')
-        return text(info['title'])+' '+text(part.get('part')),cid,rows
+        return await comment.get_comments(aid,comment.CommentResourceType.VIDEO,page_index=page,
+            order=comment.OrderType.LIKE,credential=self.credential)
 
 class BiliCourse:
     def __init__(self,plugin):
         self.plugin=plugin;self.arc=plugin.zhihu_archive
         self.task=None;self.bound='';self.busy=False
+        self.state={};self.wake=asyncio.Event();self.problem=''
     def bind(self):
         from .public_voice import scope
         sid=scope(self.plugin.config)
         if not sid:return False
         if self.bound!=sid:
             if self.busy:return False
-            self.file=self.plugin.catalog.directory/'online-video'/(sid[8:]+'.json')
+            self.file=self.plugin.catalog.directory/'video-queue'/(sid[8:]+'.json')
+            self.file.parent.mkdir(parents=True,exist_ok=True)
             self.state=load(self.file)
             self.bound=sid
         return True
@@ -188,7 +148,7 @@ class BiliCourse:
             if re.fullmatch('[1-9][0-9]{0,18}',uid):yield 'uid',uid
         for topic in compact(cfg.get('bili_topics',[])):
             if len(topic)<=90:yield 'topic',topic
-    async def discover(self,reader,now):
+    async def discover(self,reader,now,scan=True):
         cfg=self.plugin.config
         scans=self.state.setdefault('scans',{})
         ids={'whale'} if cfg.get('bili_take_whale') else set()
@@ -196,7 +156,7 @@ class BiliCourse:
         for kind,val in self.sources():
             key=tag([kind,val,cfg['bili_range'],cfg.get('bili_start',1),cfg.get('bili_count',5)] if kind=='bv' else [kind,val,cfg.get('bili_author_mode')])
             ids.add(key)
-            if scans.get(key,{}).get('next',0)<=now:due.append((kind,val,key))
+            if scan and scans.get(key,{}).get('next',0)<=now:due.append((kind,val,key))
         for kind,val,key in sorted(due,key=lambda v:scans.get(v[2],{}).get('next',0))[:3]:
             last=scans.setdefault(key,{})
             last['next']=now+bound(cfg.get('bili_scan_hours',12),168)*3600
@@ -229,72 +189,171 @@ class BiliCourse:
         self.busy=True
         try:await self._tick()
         finally:self.busy=False
-    async def _tick(self):
+    def paused(self):
+        return self.state.get('paused',False) if self.bind() else True
+
+    def reason(self):
         c=self.plugin.config
-        if not self.bind() or not c.get('bili_learning_enabled') or not self.arc._daily_learning_limit('bili') or not self.arc.public_targets() or 'style_adoption' not in self.arc._learning_channels():return
+        if not self.bind():return '等待人格'
+        if not c.get('bili_learning_enabled'):return '视频学习开关已关闭'
+        if self.paused():return '已暂停'
+        if int(c.get('bili_video_limit',1))<=0:return '视频解析已暂停'
+        from .video_store import budget_state,owner_dir
+        budget=budget_state(owner_dir(self.plugin.catalog.directory,self.bound),c)
+        if budget['reason']:return budget['reason']
+        if not c.get('bili_vision_provider') or not c.get('bili_audio_provider'):return '请选择视频视觉和语音转写模型'
+        if not self.plugin.context.get_all_embedding_providers() or not c.get('recall_enabled'):return '请配置向量模型并开启原文检索'
+        if 'style_adoption' not in self.arc._learning_channels():return '请开启表达学习和自动采纳'
+        if not list(self.sources()) and not c.get('bili_take_whale'):return '请先选择学习来源'
+        return ''
+
+    def unfinished(self):
+        from .video_store import owner_dir,ident
+        if not self.plugin.config.get('bili_serial',True):return ''
+        index=load(owner_dir(self.plugin.catalog.directory,self.bound)/'index.json')
+        for key,entry in index.items():
+            if not entry.get('verified'):return key
+        for q in self.state.get('queue',{}).values():
+            if q.get('status') in ('working','held','deferred') or (q.get('charged') and q.get('status')=='waiting'):
+                return ident(q['bv'],q['page'])
+        return ''
+
+    async def _tick(self):
+        from .video_store import archives,ident,measure,owner_dir
+        from .course_archive import Archive
+        from .video_reader import Page
+        import shutil
+        c=self.plugin.config
+        if self.reason() or not self.arc.public_targets():return
+        if not shutil.which("ffmpeg"):raise RuntimeError("FFmpeg")
+        if shutil.disk_usage(self.plugin.catalog.directory).free<750*1024**2:raise RuntimeError('disk')
         day=datetime.now(TZ).date().isoformat()
         if self.state.get('day')!=day:self.state.update(day=day,used=0)
-        if self.state['used']>=bound(c['bili_video_limit'],24,0):return
         now=time.time()
         if self.state.get('due',0)>now:return
-        if self.arc._learning_capacity(self.arc._read(self.arc.learning_path),'bili')<=0:return
+        active=self.unfinished()
+        if active:
+            row=load(owner_dir(self.plugin.catalog.directory,self.bound)/'index.json').get(active,{})
+            if row.get('status')=='ready':return
+        elif self.state['used']>=bound(c['bili_video_limit'],24,0):return
         reader=Reader(self.plugin)
-        allowed=await self.discover(reader,now)
-        if not self.bind():return
-        for item in list(self.state.get('queue',{}).values()):
-            if item.get('status') in ('done','filtered','held') or not allowed.intersection(item.get('refs',[item['source']])) or item.get('retry',0)>now:continue
-            self.state['used']+=1
+        allowed=await self.discover(reader,now,scan=not active)
+        if self.reason():return
+        before=tag(self.state)
+        known={k for k,_,_ in archives(self.plugin.catalog.directory,self.bound)}
+        for item in self.state.get('queue',{}).values():
+            key=ident(item['bv'],item['page'])
+            if key in known:
+                item.update(status='done')
+                continue
+            if active and key!=active:continue
+            if not allowed.intersection(item.get('refs',[item['source']])):continue
+            if item.get('status') in ('done','held') or item.get('retry',0)>now:continue
+            if item.get('status')=='working' and not c['bili_resume']:
+                item['status']='held'
+                continue
+            if not item.get('charged'):
+                if self.state.get('used',0)>=bound(c['bili_video_limit'],24,0):continue
+                self.state['used']+=1
+                item['charged']=day
+            item.update(status='working',attempts=item.get('attempts',0)+1)
             self.state['due']=now+60*bound(c.get('bili_interval_minutes',20),1440,5)
-            item['attempts']=item.get('attempts',0)+1
-            item['retry']=now+21600
             dump(self.file,self.state)
             try:
-                await self.analyse(reader,item)
+                from .spending import BudgetWait
+                arch=Archive(self.plugin,self.bound,item)
+                state=arch.index.setdefault(key,{})
+                api=Page(reader,item['page'])
+                whale=self.plugin.context.get_registered_star('astrbot_plugin_bili_whale')
+                if item['page']==1 and not c.get('bili_credential') and whale and whale.activated and hasattr(whale.star_cls,'_ensure_api'):
+                    api=await whale.star_cls._ensure_api()
+                with measure(arch.folder/key,c):
+                    await arch.read(api,item['bv'],state)
+                if state.get('status')!='ready':raise ValueError('incomplete')
+                item.update(status='done',retry=0)
+                self.arc.signal.set()
                 item.pop('error',None)
+            except BudgetWait:
+                item.update(status="waiting",retry=0,attempts=max(0,item['attempts']-1))
+                item.pop("error",None)
             except Exception as exc:
-                item.update(error=type(exc).__name__,status='held' if item['attempts']>=3 else 'deferred')
-                logger.warning('B 站深读未完成 (%s)',type(exc).__name__)
+                status='held' if item['attempts']>max(0,int(c['bili_retry'])) else 'deferred'
+                item.update(status=status,error=type(exc).__name__,retry=time.time()+max(10,int(c['bili_retry_gap'])))
+                logger.warning("视频处理暂未完成 %s %s",key,type(exc).__name__)
             dump(self.file,self.state)
             return
-    async def analyse(self,reader,item):
-        c=self.plugin.config
-        title,cid,rows=await reader.evidence(item['bv'],item['page'],item.get('uid'))
-        if not self.bind():return
-        from .vision import observe
-        visual=await observe(self.plugin,'bilibili',item['bv'],getattr(reader,'pictures',[]),[getattr(reader,'cover','')])
-        if len(rows)<2:item['status']='filtered';return
-        lines=[f'{n}秒 {k} {v}' if k!='热评' else '热评 '+v for n,k,v in rows]
-        plan=_model_json(await generate(self.plugin.context,choose(c,'bili_planner_provider'),instructions(self.plugin.context,c,'style_bili_decide'),{'标题':title,'配图参考（非引文）':visual,'素材':dict(enumerate(lines,1))}),1600)
-        if plan is None:item['status']='filtered';return
-        ids=plan['lines']
-        if not isinstance(ids,list) or not 1<=len(ids)<=15 or not all(type(i)==int and 1<=i<=len(rows) for i in ids):raise ValueError('lines')
-        picked=sorted(set(i-1 for i in ids))
-        evidence=[lines[i] for i in picked]
-        sec=next((rows[i][0] for i in picked if rows[i][1]!='热评'),0)
-        url=f"https://www.bilibili.com/video/{item['bv']}/?p={item['page']}&t={sec}"
-        src=dict(topic=title[:60],title=title,lines=evidence,visual='以在线文本为准，热评和配图均不代表视频原话。'+visual,excerpt=' / '.join(evidence),insight=text(plan['insight'],200),targets=['expression'])
-        item.update(status='done',cid=cid,url=url,fp=tag(evidence),sample=src)
+        if tag(self.state)!=before:dump(self.file,self.state)
+
     async def loop(self):
         await asyncio.sleep(10)
         while self.plugin.config.get('bili_learning_enabled'):
-            try:await asyncio.wait_for(self.tick(),450)
-            except Exception as exc:logger.warning('B 站采集本轮暂停 (%s)',type(exc).__name__)
-            await asyncio.sleep(60)
+            try:
+                await self.tick()
+                self.problem=''
+            except Exception as e:
+                self.problem=str(e) if str(e) in ('disk','FFmpeg') else type(e).__name__
+                logger.warning("视频队列暂缓 (%s)",self.problem)
+            try:await asyncio.wait_for(self.wake.wait(),bound(self.plugin.config['bili_queue_seconds'],600,10))
+            except TimeoutError:pass
+            self.wake.clear()
+
     def enqueue(self):
-        if not self.bind() or not self.arc._daily_learning_limit('bili'):return
+        from .video_store import archives,owner_dir
+        from .course_archive import clip_source
+        if self.reason():return
+        root=owner_dir(self.plugin.catalog.directory,self.bound)
         state=self.arc._read(self.arc.learning_path)
-        known={j.get('fingerprint') for j in state.values()}
-        for item in self.state.get('queue',{}).values():
-            if self.arc._learning_capacity(state,'bili')<=0:break
-            if item.get('status')!='done' or 'sample' not in item:continue
-            url=item['url']
-            if url not in state and item['fp'] not in known:
-                state[url]=dict(platform='bili',online_v3=True,groups={g:{} for g in self.arc.public_targets()},source=item['sample'],fingerprint=item['fp'],targets=['expression'])
-                self.arc._write(self.arc.learning_path,state)
-                known.add(item['fp'])
-            item.pop('sample',None)
-            dump(self.file,self.state)
+        known={j.get('fingerprint') for j in state.values() if j.get('video_owner')==self.bound}
+        changed=False
+        for key,folder,entry in archives(self.plugin.catalog.directory,self.bound):
+            if folder.parent!=root or entry.get('verified'):continue
+            for x in load(folder/'candidates.json'):
+                url=x['url']
+                if url in state and state[url].get('video_owner')!=self.bound:
+                    url+='&scope='+self.bound[8:20]
+                if url in state:continue
+                base=dict(platform='bili',fingerprint=x['fingerprint'],targets=x['targets'],video_key=key,
+                          video_owner=self.bound,origin=x['kind'],groups={self.bound:{}},permalink=x['url'])
+                if x['fingerprint'] in known or not set(x['targets'])&{'retort','expression','persona','initiate','multi_turn'}:
+                    state[url]=dict(base,status='archive',topic=x['topic'])
+                else:
+                    state[url]=dict(base,source=clip_source(x))
+                known.add(x['fingerprint'])
+                changed=True
+        if changed:self.arc._write(self.arc.learning_path,state)
+
     def valid(self,url,job):
-        return self.bind() and any(i.get('url')==url and i.get('fp')==job.get('fingerprint') and tag(job['source']['lines'])==i['fp'] for i in self.state.get('queue',{}).values())
+        from .video_store import owner_dir
+        key=job.get('video_key','')
+        if self.reason() or job.get('video_owner')!=self.bound or not re.fullmatch(r'BV[0-9A-Za-z]{10}(?:-p[0-9]+)?',key):return False
+        folder=owner_dir(self.plugin.catalog.directory,self.bound)/key
+        return any(x['url']==job['permalink'] and x['fingerprint']==job.get('fingerprint') and x['targets']==job.get('targets') for x in load(folder/'candidates.json'))
+
     async def snapshot(self,url,job,groups):
-        return 'bili-v3-'+tag([url,job['sample']])[:24]
+        return 'bili-v4-'+tag([url,job['sample']])[:24]
+
+    async def finish(self):
+        from .video_store import owner_dir,archives
+        from .course_media import finish_media
+        if not self.bind() or self.busy or self.paused():return
+        root=owner_dir(self.plugin.catalog.directory,self.bound)
+        ready=[(k,f,e) for k,f,e in archives(self.plugin.catalog.directory,self.bound)
+               if f.parent==root and not e.get('verified')]
+        if not ready:return
+        self.busy=True
+        try:
+            live=self.arc._read(self.arc.learning_path)
+            jobs={j['permalink']:j for j in live.values() if j.get('video_owner')==self.bound and j.get('permalink')}
+            for k,f,e in ready:
+                clips=load(f/'candidates.json')
+                if any(not jobs.get(x['url'],{}).get('status') or jobs[x['url']]['status']=='retry_exhausted' for x in clips):continue
+                if not self.plugin.recall.video_ready(e['bv'],e['page']):continue
+                e['queued']=True
+                size=await asyncio.to_thread(finish_media,f,e['bv'],e,jobs,self.plugin.config['bili_cleanup'])
+                if size:
+                    e.update(verified=True,released_bytes=size if self.plugin.config['bili_cleanup'] else 0)
+                    index=load(root/'index.json')
+                    index[k]=e
+                    dump(root/'index.json',index)
+                    self.wake.set()
+        finally:self.busy=False

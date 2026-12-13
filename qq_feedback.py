@@ -82,7 +82,7 @@ def classify(result, item):
         2 <= len(evidence) <= 36
         and evidence in item["群友反馈"]
         and 4 <= len(anchor) <= 50
-        and anchor in item["鱼的回复"]
+        and anchor in item["机器人的回复"]
     ):
         return "unverified", None
     negative = bool(REJECT.search(item["群友反馈"]))
@@ -155,6 +155,7 @@ class GroupFeedback:
                 return
             if outgoing:
                 self.coop.outgoing(event,clean_turn,now)
+                self.plugin.weights.sent(event,g,now)
             else:
                 visual=''
                 if self.cfg.get('qq_vision') and self.cfg.get('vision_enabled') and self.coop.identity(event):
@@ -200,6 +201,8 @@ class GroupFeedback:
         while True:
             self.coop.expire(int(time.time()))
             if self.enabled():
+                try:await self.plugin.weights.reassess()
+                except Exception as e:logger.warning("群内手法复试待续 (%s)",type(e).__name__)
                 for g in self.arc._learning_groups():
                     if g not in self.dirty:continue
                     self.dirty.discard(g)
@@ -296,6 +299,8 @@ class GroupFeedback:
             ),
             900,
         )
+        try:await self.plugin.weights.apply(token,item)
+        except Exception as exc:logger.warning('视频手法反馈未记分 (%s)',type(exc).__name__)
         kind, method = classify(result, item)
         record["status"] = kind
         if method:
@@ -313,7 +318,7 @@ class GroupFeedback:
             "excerpt": "群友："
             + item["上文"]
             + "\n当前角色："
-            + item["鱼的回复"]
+            + item["机器人的回复"]
             + "\n反馈："
             + item["群友反馈"],
         }

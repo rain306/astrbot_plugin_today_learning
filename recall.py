@@ -35,7 +35,7 @@ def clean(s):
     return " ".join(x for x in re.split(r"[\r\n]+",text) if not _SUSPECT.search(x)).strip()
 
 
-def sections(base,forums):
+def sections(base,forums,owner=""):
     for p in (base/"documents").glob("*.md"):
         doc=p.read_text(encoding="utf-8-sig")
         meta,_,body=doc.partition("## 资料正文")
@@ -48,9 +48,37 @@ def sections(base,forums):
         d=load(p)
         if d["topic"].removesuffix("吧") in forums:
             yield "tieba",d["url"],d["title"],d["excerpt"]
-def material(base, forums):
+
+    from .video_store import archives,link as video_link
+    for key,folder,row in archives(base,owner):
+        if not (folder/'lookup.json').is_file():continue
+        bid=row.get('bv',key)
+        link=video_link(bid,row.get('page',1),0)[:-1]
+        rows=load(folder/"aligned.json")
+        title=load(folder/"timeline.json")["title"]
+        dm=load(folder/"danmaku.json")
+        ev=load(folder/"evidence.json")
+        for item in (load(folder/"candidates.json") or [])+(load(folder/'supplement'/'candidates.json') or []):
+            lines=list(dict.fromkeys(r['hard'] or r['text'] for r in item["dialogue"]))
+            lines.extend(("热评：" if item.get("kind")=="comment" else "弹幕：")+t for t in item.get("reaction",[]))
+            yield "bili",item["url"],item["topic"]," / ".join(lines)
+        for n in range(0,len(rows),5):
+            part=rows[n:n+5]
+            url=link+str(part[0]["start_ms"]//1000)
+            text=list(dict.fromkeys(r['hard'] or r["text"] for r in part))
+            yield "bili",url,title," / ".join(text)
+            choices=dm[part[0]['danmaku_range'][0]:part[-1]['danmaku_range'][1]]
+            msgs=list(dict.fromkeys(msg for _,msg in choices if 3<=len(msg)<=60 and len(set(msg))>2))
+            if msgs:
+                yield "bili_dm",url,title,"观众弹幕（非台词）："+" / ".join(msgs)
+        for x in ev.values():
+            yield "bili_scene",link+str(x["start_ms"]//1000),title,x["visual"]+" 转写："+x.get("asr","")
+        for msg in load(folder/"audience.json").get("comments",[]):
+            yield "bili_dm",link+"0",title,"观众热评（无时间戳）："+msg
+
+def material(base, forums,owner=""):
     result={}
-    for medium,url,title,text in sections(base,forums):
+    for medium,url,title,text in sections(base,forums,owner):
         title=clean(title)[:80]
         text=clean(text)
         for n in range(0,len(text),320):
@@ -78,6 +106,8 @@ class Recall:
         self.cache=None
         self.recent={}
         self.lock=asyncio.Semaphore(2)
+        self.query_vectors={}
+        self.inflight={}
 
     def start(self):
         if self.plugin.config.get("recall_enabled",True):
@@ -120,21 +150,35 @@ class Recall:
         else:
             self.cache=None
 
+    def video_ready(self,bv,page):
+        from .video_store import link
+        from .public_voice import scope
+        return (getattr(self,'ready_scope','')==scope(self.plugin.config)
+                and link(bv,page,0)[:-1] in getattr(self,'video_links',set()))
+
     async def refresh(self):
+        self.ready_scope=''
         if not self.plugin.context.get_all_embedding_providers():
             self.cache=None
             return
         prov,token=await self.model()
         cfg=self.plugin.config
         forums={s.strip().removesuffix("吧") for s in cfg.get("tieba_learning_forums",[]) if isinstance(s,str)}
-        rows=await asyncio.to_thread(material,self.root,forums)
+        from .public_voice import scope
+        sid=scope(cfg)
+        rows=await asyncio.to_thread(material,self.root,forums,sid)
+        if scope(cfg)!=sid:return
         from .public_voice import file_for,owner
         if owner(cfg):
             for url,rec in load(file_for(self.plugin)).items():
                 pattern=rec["sample"]
+                alt=rec.get("alternate")
+                if alt and cfg.get("dedup_examples"):
+                    pattern=dict(pattern,alternate={k:alt[k] for k in ("situation","expression")})
                 content=json.dumps(pattern,ensure_ascii=False)
                 rows[digest("technique"+url+content)]=("technique",url,content,pattern.get("situation","")+" "+pattern["technique"])
         vectors=await asyncio.to_thread(self.read,token,rows)
+        if scope(cfg)!=sid:return
         self.activate(token,rows,vectors)
         pending=[k for k in rows if k not in vectors]
         for n in range(0,len(pending),10):
@@ -147,7 +191,13 @@ class Recall:
             await asyncio.to_thread(self.write,[(k,token,v.tobytes()) for k,v in batch.items()])
             vectors.update(batch)
             await asyncio.sleep(.25)
+        if scope(cfg)!=sid:return
         self.activate(token,rows,vectors)
+        if len(vectors)==len(rows) and scope(cfg)==sid:
+            self.ready_scope=sid
+            from collections import Counter
+            self.video_counts=Counter(v[1].split('?')[0]+'?p='+v[1].split('?p=')[1].split('&')[0].split('#')[0] if '?p=' in v[1] else v[1].split('?')[0].split('#')[0] for v in rows.values() if v[0].startswith('bili'))
+            self.video_links={v[1].split('t=')[0]+'t=' for v in rows.values() if v[0]=='bili_scene'}
         if pending:
             logger.info(f"跨平台原文索引新增 {len(pending)}，可查 {len(vectors)}")
 
@@ -158,9 +208,27 @@ class Recall:
                 await self.refresh()
             except Exception as e:
                 logger.warning(f"跨平台原文索引待补齐 ({type(e).__name__})")
-            await asyncio.sleep(180)
+            await asyncio.sleep(max(60,min(3600,int(self.plugin.config.get('recall_refresh_seconds',180)))))
 
-    async def rank(self,text):
+    async def query_vector(self,provider,token,group,text):
+        # Session-scoped ephemeral vectors only. Never reuse scores, approvals or replies.
+        from .public_voice import scope
+        key=(id(provider),token,scope(self.plugin.config),digest(group),digest(text))
+        now=time.monotonic()
+        cached=self.query_vectors.get(key)
+        if cached and cached[0]>now:return cached[1]
+        if key in self.inflight:return await asyncio.shield(self.inflight[key])
+        async def compute():
+            result=vector(await provider.get_embedding(text))
+            if len(self.query_vectors)>=96:
+                self.query_vectors.pop(next(iter(self.query_vectors)))
+            self.query_vectors[key]=(time.monotonic()+120,result)
+            return result
+        task=self.inflight[key]=asyncio.create_task(compute())
+        try:return await task
+        finally:self.inflight.pop(key,None)
+
+    async def rank(self,text,group=""):
         cache=self.cache
         if not cache or self.lock.locked():
             return None
@@ -168,16 +236,21 @@ class Recall:
             provider,token=await self.model()
             if cache[0]!=token:
                 return None
-            q=vector(await provider.get_embedding(text))
+            q=await self.query_vector(provider,token,group,text)
         scores=np.einsum('ij,j->i',cache[2],q)
         choices=[]
         best={}
         style_hits=[]
         order=np.argsort(-scores)
         if self.plugin.config.get("enable_style_learning") and self.plugin.config.get("zhihu_auto_adopt_style"):
-            style_hits=[(float(scores[i]),cache[1][i]) for i in order
-                        if cache[1][i][0]=="technique" and scores[i]>=.5][:2]
-        strongest=max((float(scores[i]) for i in order if cache[1][i][0]!="technique"),default=0.)
+            for i in order:
+                if float(scores[i])<.5:break
+                entry=cache[1][i]
+                if entry[0]!="technique":continue
+                weight=self.plugin.weights.weight(group,entry[1])
+                if weight:style_hits.append((float(scores[i])*weight,entry))
+            style_hits=sorted(style_hits,key=lambda x:-x[0])[:2]
+        strongest=next((float(scores[i]) for i in order if cache[1][i][0]!="technique"),0.)
         for i in order:
             score=float(scores[i])
             item=cache[1][i]
@@ -196,16 +269,17 @@ class Recall:
             if len(choices)>=7:
                 break
         # Prefer the actual line over a long scene summary; score titles as supporting evidence.
+        query=norm(text)
+        tokens={query[i:i+2] for i in range(len(query)-1)}
         def relevance(row):
             score,(medium,url,title,body)=row
-            q=norm(text)
-            tokens={q[i:i+2] for i in range(len(q)-1)}
-            overlap=sum(t in norm(title) for t in tokens)
+            normalized=norm(title)
+            overlap=sum(t in normalized for t in tokens)
             return score+.014*min(4,overlap)-(.022 if medium.endswith(("_dm","_scene")) else 0)
         return sorted(choices,key=relevance,reverse=True) + style_hits
 
     async def match(self,q,group):
-        choices=await self.rank(q)
+        choices=await self.rank(q,group)
         if not choices or self.lock.locked():
             return None
         now=time.monotonic()
@@ -215,6 +289,17 @@ class Recall:
         # Two independent, uncommon anchors can establish a match even if the wording changed.
         query=norm(q)
         pool=self.cache[1]
+        rare={}
+        threshold=max(3,len(pool)//75)
+        def uncommon(pair):
+            if pair not in rare:
+                count=0
+                for _,_,title,body in pool:
+                    if pair in title+body:
+                        count+=1
+                        if count>threshold:break
+                rare[pair]=count<=threshold
+            return rare[pair]
         def anchors(h):
             score,(_,_,title,body)=h
             if score<.60:
@@ -224,14 +309,14 @@ class Recall:
             pos=0
             while pos<len(query)-1:
                 pair=query[pos:pos+2]
-                if pair in found and sum(pair in (t+b) for _,_,t,b in pool)<=max(3,len(pool)//75):
+                if pair in found and uncommon(pair):
                     weight+=1
                     pos+=2
                 else:
                     pos+=1
             return weight
-        strong=max(choices,key=anchors)
-        if strong[1][0]!="technique" and anchors(strong)>=2:
+        weight,strong=max(((anchors(h),h) for h in choices),key=lambda pair:pair[0])
+        if strong[1][0]!="technique" and weight>=2:
             return strong
         from .zhihu_learning import _generate
         cfg=self.plugin.config

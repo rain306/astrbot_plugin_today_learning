@@ -30,6 +30,7 @@ class PublicExchange:
         self.p=plugin
         self.lock=asyncio.Lock()
         self.sampler=None
+        self._public_terms=(None,())
 
     async def valid(self,name):
         if not name or name!=owner(self.p.config):
@@ -89,7 +90,23 @@ class PublicExchange:
         verb='发帖' if row['kind']=='topic' else '回复'
         return f"{when} 在贴吧{verb}《{row['title']}》：{row['body']}"
 
-    def local(self,q,style):
+    def terms_for_voice(self):
+        path=file_for(self.p)
+        try:st=path.stat()
+        except FileNotFoundError:return ()
+        version=(str(path),st.st_ino,st.st_mtime_ns,st.st_size)
+        previous,rows=self._public_terms
+        if previous!=version:
+            items=[]
+            for url,entry in (load(path) or {}).items():
+                sample=entry.get('sample',{})
+                trick=clean(sample.get('technique'))
+                if trick:items.append((url,trick,pairs(trick+' '+str(sample.get('situation','')))))
+            rows=tuple(items)
+            self._public_terms=(version,rows)
+        return rows
+
+    def local(self,q,style,origin=""):
         now=time.time()
         p=self.p
         result={}
@@ -102,7 +119,7 @@ class PublicExchange:
                 if len({x['tid'] for x in recent if x.get('signal')==sig and now-x['at']<7*DAY})>=2:
                     tips.append(tip)
             scores={}
-            if p.config.get('style_feedback_enabled') and p.config.get('feedback_persona_id')==owner(p.config):
+            if p.config.get('style_feedback_enabled') and p.config.get('feedback_aggregate') and p.config.get('feedback_persona_id')==owner(p.config):
                 for group in p.zhihu_archive._learning_groups():
                     _,counts=p.feedback.advice(group)
                     for method,n in (counts or {}).items():
@@ -124,12 +141,11 @@ class PublicExchange:
             result['已回读确认的自身经历']=[x[2] for x in sorted(relevant,reverse=True)[:2]]
         if style and p.config.get('recall_enabled',True) and p.config.get('zhihu_auto_adopt_style'):
             hits=[]
-            for entry in (load(file_for(p)) or {}).values():
-                sample=entry.get('sample',{})
-                trick=clean(sample.get('technique'))
-                rank=len(terms & pairs(trick+' '+str(sample.get('situation',''))))
+            for url,trick,keys in self.terms_for_voice() if len(terms)>=2 else ():
+                rank=len(terms & keys)
                 if trick and rank>=2:
-                    hits.append((rank,trick))
+                    weight=p.weights.weight(origin,url)
+                    if weight:hits.append((rank*weight,trick))
             if hits:
                 result['接梗思路']=max(hits)[1]
         return result
@@ -156,6 +172,13 @@ class PublicExchange:
         sid=scope(p.config)
         known=load(self.path()) or {}
         if not known:return
+        # The final acceptance test requires two shared bigrams in the verified body.
+        # A query with no possible match cannot benefit from a remote search.
+        query_terms=pairs(q)
+        if len(query_terms)<2 or not any(
+            x.get('kind')!='feedback' and time.time()-x['at']<30*DAY
+            and len(query_terms & pairs(x['body']))>=2 for x in known.values()
+        ):return
         for hit in await lm.search_memories(q,k=5,session_id=sid,persona_id=owner(p.config)):
             meta=getattr(hit,'metadata',{}) or {}
             key=meta.get('activity_key')
@@ -170,7 +193,7 @@ class PublicExchange:
         if not q or PRIVATE.search(q) or re.search(r'https?://|[<>]',q):return {}
         cfg=self.p.config
         style=style_allowed and not SERIOUS.search(q) and cfg.get('enable_style_learning')
-        result=await asyncio.to_thread(self.local,q,style)
+        result=await asyncio.to_thread(self.local,q,style,origin)
         jobs={}
         if style and cfg.get('recall_enabled',True):
             jobs['引文']=self.p.recall.reference(q,origin)
@@ -182,7 +205,7 @@ class PublicExchange:
             if isinstance(v,str) and v:
                 result[key]=v[:900]
         if result.get('引文'):result.pop('接梗思路',None)
-        if style and not any(k in result for k in ('接梗思路','引文','相关经历')):
+        if style and not result.get("公开知识") and not any(k in result for k in ('接梗思路','引文','相关经历')):
             from .partners import retrieve
             note=await asyncio.to_thread(retrieve,self.p,scope(cfg),q)
             if note:result['公开知识']=result.get('公开知识') or note

@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>视频学习记录</title><script src="/api/plugin/page/bridge-sdk.js"></script>
+<style>
+:root{font:14px/1.65 system-ui,sans-serif;color:#18293d;background:#f5f7fa;--bg:white;--line:#dae3ec;--dim:#53657c;--blue:#155ba2}
+*{box-sizing:border-box}body{margin:0 auto;max-width:1350px;padding:18px}h1,h2,p{margin:0 0 8px}h1{font-size:23px}h2{font-size:17px}
+header,nav,.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}header{justify-content:space-between}main{display:grid;grid-template-columns:minmax(230px,32%) 1fr;gap:16px;margin-top:14px}
+aside,article,section{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+article{margin-top:12px}aside{max-height:78vh;overflow:auto;padding:8px}button,select{border:1px solid var(--line);background:var(--bg);color:inherit;padding:7px 12px;border-radius:7px;font:inherit;cursor:pointer}
+button:hover,button.active{border-color:var(--blue);color:var(--blue)}button:disabled{opacity:.55;cursor:default}aside button{width:100%;text-align:left;margin:3px 0;border-color:transparent}small,#notice,#state{display:block;color:var(--dim);font-size:13px}
+details{padding:11px 0;border-bottom:1px solid var(--line)}summary{cursor:pointer;font-weight:600}b{color:var(--blue)}.case{border-left:3px solid var(--line);margin:10px 0;padding-left:12px}section,aside{overflow-wrap:anywhere}#notice{color:var(--blue)}
+@media(max-width:720px){main{grid-template-columns:1fr}aside{max-height:220px}body{padding:10px}}
+@media(prefers-color-scheme:dark){:root{background:#16191e;color:#e5edf6;--bg:#20252c;--line:#404b59;--dim:#b2c1d1;--blue:#87c7ff}}
+</style>
+<header><h1>视频学习记录</h1><nav><button id="refresh">刷新</button><button id="scan">检查队列</button><button id="toggle">暂停</button></nav></header>
+<article><h2 id="totals">正在读取记录…</h2><span id="state"></span><span id="notice" role="status"></span></article>
+<main><aside id="list"></aside><section id="detail">选择视频查看时间轴和评审记录。</section></main>
+<script>
+const api=window.AstrBotPluginView,$=id=>document.getElementById(id)
+let current='',paused=false,data=[],seq=0,enabled=false
+const labels={waiting:'已排队',working:'处理中',deferred:'等待重试',held:'重试用尽',ready:'已归档',done:'已处理',pending:'待评审',screen_rejected:'初筛未过',filtered:'提炼未过',archive:'保留原文',blind_rejected:'盲评未过',transfer_rejected:'复核未过',processed:'已处理',win:'胜',loss:'负',tie:'平',control_ok:'认真题通过',control_fail:'认真题未过',control_retested:'换题通过',violation:'不合语境',dialogue:'对白',comment:'热评',danmaku:'弹幕',source:'下载',scene:'画面与转写',select:'提取候选',incomplete:'证据不完整'}
+const nameOf=x=>labels[x]||x||'',when=t=>t?new Date(t*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):'—'
+function node(parent,tag,text,cls){const n=document.createElement(tag);if(cls)n.className=cls;n.textContent=text||'';parent.append(n);return n}
+function note(t){$('notice').textContent=t}
+async function call(op,key=''){
+ await api.ready()
+ const raw=await api.apiPost('records',{op,key}),r=raw.data?.status?raw.data:raw
+ if(r.status!=='ok')throw Error(r.message||'读取失败')
+ return r.data
+}
+function run(f){return async()=>{try{await f()}catch(e){note(e.message||'请刷新页面。')}}}
+function status(x){return x.stage==='ready'?(x.supplement && x.completed<x.total?'补学待完成':x.verified?'已完成':'已归档')+' · '+x.completed+'/'+x.total+' 条 · '+x.active+' 条在用':nameOf(x.stage)+' '+nameOf(x.step)}
+async function refresh(){
+ const r=await call('list'); data=r.rows;paused=r.paused;enabled=r.enabled
+ $('toggle').textContent=paused?'继续':'暂停';$('toggle').disabled=!enabled;$('scan').disabled=!enabled||paused
+ const sum=k=>data.reduce((s,x)=>s+(x[k]||0),0)
+ $('totals').textContent=data.length+' 个视频或分 P · '+sum('total')+' 条候选 · '+sum('passed')+' 条盲评通过 · '+sum('active')+' 条在用'
+ const supplement=sum('supplement'),remaining=data.reduce((n,x)=>n+(x.supplement?Math.max(0,x.total-x.completed):0),0)
+ const extra=supplement?'归档补学已处理 '+(supplement-remaining)+' / '+supplement+' 条新增候选　·　常规队列　':''
+ $('state').textContent=extra+(r.reason||(r.busy?'正在处理':'等待调度'))+'　今日解析 '+r.videos+'/'+r.video_limit+'　常规学习 '+r.used+'/'+(r.limit||'不限')+(r.active?'　当前视频 '+r.active:'')+(r.budget?.limit?'　估算 ¥'+(r.budget.yuan??'—')+' / ¥'+r.budget.limit:'')+(enabled&&r.due>Date.now()/1000?'　下次最早 '+when(r.due):'')
+ const list=$('list');list.replaceChildren()
+ for(const x of data){const b=node(list,'button',x.title);b.dataset.key=x.key;node(b,'small',status(x));b.onclick=run(()=>show(x))}
+ if(data.length)await show(data.find(x=>x.key===current)||data[0]);else $('detail').textContent='还没有记录，请先在 B 站选集里选择视频。'
+}
+async function action(op,key=''){const r=await call(op,key);note(r.note);await refresh()}
+function exam(parent,e,title){
+ if(!e?.details)return
+ node(parent,'b',title+' · '+e.wins+' 胜 '+e.ties+' 平 '+e.losses+' 负 · 迁移 '+e.transferred+' 次')
+ for(const t of e.details){const d=node(parent,'div','','case');node(d,'strong',t.task);node(d,'div','原回答　'+t.original);node(d,'div','参考后　'+t.example);node(d,'small',nameOf(t.verdict)+' · '+t.reason)}
+}
+async function show(x){
+ const ticket=++seq;current=x.key
+ for(const b of $('list').children)b.classList.toggle('active',b.dataset.key===x.key)
+ const d=$('detail');d.replaceChildren();node(d,'h2',x.title);node(d,'p',x.key+' · '+status(x)+(x.supplement?' · 含补学 '+x.supplement+' 条':''))
+ const u=x.usage
+ if(u)node(d,'small',u.calls?'模型累计 '+u.seconds+' 秒 · '+u.calls+' 次 · '+(u.yuan==null?'费用未计价':'已计价部分约 ¥'+u.yuan)+(u.unknown?' · '+u.unknown+' 次计价不完整':''):'暂无模型计量记录')
+ if(x.start||x.archived)node(d,'small','开始 '+when(x.start)+'　归档 '+when(x.archived))
+ if(x.held||x.stage==='held'){const b=node(d,'button','重试失败任务');b.disabled=!enabled||paused;b.onclick=run(()=>action('retry',x.key))}
+ if(x.stage!=='ready'){node(d,'p',[x.error,...(x.missing||[]),x.stage==='deferred'?when(x.retry):''].filter(Boolean).join(' · '));return}
+ node(d,'p','时间点 '+x.frames+' · 弹幕 '+x.danmaku+' · 热评 '+x.comments+(x.pages?'（'+x.pages+' 页，'+({limit:'达到条数上限',pages:'达到翻页上限',repeat:'没有新记录',end:'已读至末页'}[x.stop]||'已读取')+'）':'')+' · 原文向量 '+(x.vectors??'待核对')+' · 记忆回执 '+x.memories+' · '+(x.released?'已清理下载文件':'保留下载文件'))
+ const nav=node(d,'nav'),dl=node(nav,'button','下载原片语料 Markdown')
+ dl.onclick=run(async()=>{const r=await call('markdown',x.key),url=URL.createObjectURL(new Blob([r.markdown],{type:'text/markdown;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=x.key+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)})
+ const r=await call('detail',x.key);if(seq!==ticket)return
+ const select=node(nav,'select'),body=node(d,'div')
+ for(const t of ['全部候选','正在使用','盲评通过','未采用','待处理'])node(select,'option',t)
+ function draw(){body.replaceChildren()
+ for(const c of r.details){
+  const waiting=['held','pending'].includes(c.status)
+  if(![true,c.active,c.passed,!c.active&&!waiting,waiting][select.selectedIndex])continue
+  const box=node(body,'details')
+  node(box,'summary',(c.supplement?'补学 · ':'')+(c.at!=null?Math.floor(c.at/60000)+':'+String(Math.floor(c.at/1000)%60).padStart(2,'0')+' ':'')+nameOf(c.kind)+' · '+c.topic+'　'+(c.active?(c.example_live?'手法与例句':'仅手法'):nameOf(c.status)))
+  node(box,'p',c.source.join(' / '));node(box,'small',c.reason)
+  for(const [k,title] of Object.entries({technique:'手法',trigger:'触发',twist:'转折',landing:'落点',avoid:'不适用',situation:'新场景',expression:'例句'}))if(c.sample?.[k])node(box,'div',title+'　'+c.sample[k])
+  exam(box,c.derived,'原手法');exam(box,c.exam,c.derived?.details?'衍生手法':'跨话题盲评')
+  if(c.control?.reason)node(box,'p','认真题复核　'+c.control.reason)
+  if(c.control?.retry){const t=c.control.retry;node(box,'p','换题　'+t.task+' → '+t.example+' · '+t.reason)}
+  if(c.memory)node(box,'small','已收到记忆写入回执')
+ }if(!body.children.length)node(body,'p','没有符合条件的候选。')}
+ select.onchange=draw;draw()
+}
+$('refresh').onclick=run(refresh);$('scan').onclick=run(()=>action('scan'));$('toggle').onclick=run(()=>action(paused?'continue':'pause'))
+run(refresh)()
+</script></html>

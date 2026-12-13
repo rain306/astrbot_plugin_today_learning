@@ -45,10 +45,21 @@ def _model_json(text, limit):
     return json.loads(fence[1] if fence else text)
 
 
-async def screen_clip(context, provider_id, source, *, instructions):
+def screen_material(source):
     lines = source["lines"]
     material = {"逐行引文": dict(enumerate(lines, 1)), "场景辅助": source["visual"]}
-    result = _model_json(await _generate(context, provider_id, instructions, material), 1200)
+    if source.get('nearby'):material['仅供理解的前后文，不参与行号引用']=source['nearby']
+    if source.get('origin')=='dialogue' and source.get('insight'):material['待核实的角度，不是台词']=source['insight']
+    return material
+
+
+async def screen_clip(context, provider_id, source, *, instructions):
+    raw = await _generate(context, provider_id, instructions, screen_material(source))
+    return validate_screen(source, _model_json(raw, 1200))
+
+
+def validate_screen(source, result):
+    lines = source["lines"]
     if not isinstance(result, dict) or result.get("axis") not in ("meme","retort","both","reject"):
         raise ValueError("invalid clip axis")
     why = result.get("reason")

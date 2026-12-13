@@ -52,7 +52,7 @@ def publish(plugin,url,job):
     records=load(path)
     sample=job["sample"]
     if not job.get("transfer_check",{}).get("example_ok",True):
-        sample={"technique":sample["technique"]}
+        sample={k:sample[k] for k in ("technique","trigger","twist","landing","avoid") if k in sample}
     records[url]=dict(platform=job.get("platform","zhihu"),sample=sample)
     dump(path,records)
 

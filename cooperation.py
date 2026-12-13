@@ -1,5 +1,5 @@
 """Read-only integration with optional learning hooks and bounded live QQ feedback."""
-import hashlib
+import hashlib,re
 from collections import deque
 from astrbot.api.message_components import Plain, Reply, At
 
@@ -155,7 +155,8 @@ class Cooperation:
             from astrbot.api.message_components import Image
             caption=text_of([x for x in chain if not isinstance(x,Image)])
             feedback=clean((caption+' [图片反应] '+visual)[:125])
-        if not feedback or empty.fullmatch(feedback):return
+        if not feedback:return
+        if empty.fullmatch(feedback) and not re.fullmatch(r'(?:哈{2,}|笑死|6{3,})[！!。]*',feedback):return
         replies=[c for c in chain if isinstance(c,Reply)]
         prev=''
         if replies:
@@ -173,7 +174,7 @@ class Cooperation:
             _,_,prev,answer,key=last
         else:return
         item={'关系':'引用原回复' if replies else '同一群友紧接的三轮对话',
-              '上文':prev,'鱼的回复':answer,'群友反馈':feedback}
+              '上文':prev,'机器人的回复':answer,'群友反馈':feedback}
         pool=self.pending.setdefault(g,{})
         if key not in pool or reject.search(feedback):
             if len(pool)>=32 and key not in pool:pool.pop(next(iter(pool)))
@@ -183,4 +184,3 @@ class Cooperation:
         self.expire(now)
         return {key:(item,stamp) for key,(item,stamp,user) in self.pending.pop(g,{}).items()
                 if self.allowed(g,user)}
-

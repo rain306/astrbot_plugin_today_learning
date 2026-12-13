@@ -37,6 +37,26 @@ class Comments:
             logger.warning('B站图片候选跳过 (%s)',type(exc).__name__)
         return rows
 
+class _MixedFeed:
+    """Keep the recommendation limit local to the mixed reader."""
+    def __init__(self, api):
+        self.api = api
+
+    def __getattr__(self, name):
+        return getattr(self.api, name)
+
+    async def recommend(self, page_size=30):
+        size = max(1, min(20, int(page_size)))
+        try:
+            return await self.api.recommend(size)
+        except Exception as exc:
+            # Whale 0.2.x classifies a bad page size as BiliAuthError.
+            if type(exc).__name__ not in ("BiliAuthError", "BiliError") or getattr(exc, "code", None) not in (-400, "-400"):
+                raise
+            logger.warning("B 站推荐流请求错误（-400），本轮继续读取关键词候选。")
+            return []
+
+
 def extend(runner,bridge,host):
     cfg=bridge.owner.config
     if cfg.get('use_meme_manager') and cfg.get('collect_bilibili') and cfg.get('bili_comment_memes') and hasattr(runner.api,'_get_json'):
@@ -52,6 +72,8 @@ def extend(runner,bridge,host):
                     view=copy(runner)
                     view.cfg=dict(runner.cfg)
                     view.cfg['content']=dict(view.cfg['content'],source=src)
+                    if src == 'recommend':
+                        view.api = _MixedFeed(runner.api)
                     rows.extend(await type(runner).collect_candidates(view))
                 rows=sorted({v.bvid:v for v in rows}.values(),key=lambda v:(v.play or 0,v.pubdate or 0),reverse=True)
             else:rows=await original()

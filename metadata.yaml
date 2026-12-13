@@ -1,7 +1,7 @@
 name: astrbot_plugin_today_learning
 display_name: 今日多平台学习
 desc: 从贴吧、知乎、B 站与 QQ 群学习表达，通过筛选和盲评后按人格记忆，支持按标题选择视频合集与分 P。
-version: v1.0.1
+version: v1.0.2
 author: rain306
 repo: https://github.com/rain306/astrbot_plugin_today_learning
 category: ai_context
@@ -13,3 +13,6 @@ views:
   - name: episodes
     target: plugin_page
     title: B 站选集
+  - name: records
+    target: plugin_page
+    title: 视频学习记录
