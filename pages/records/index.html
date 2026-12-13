@@ -10,6 +10,32 @@ button:hover,button.active{border-color:var(--blue);color:var(--blue)}button:dis
 details{padding:11px 0;border-bottom:1px solid var(--line)}summary{cursor:pointer;font-weight:600}b{color:var(--blue)}.case{border-left:3px solid var(--line);margin:10px 0;padding-left:12px}section,aside{overflow-wrap:anywhere}#notice{color:var(--blue)}
 @media(max-width:720px){main{grid-template-columns:1fr}aside{max-height:220px}body{padding:10px}}
 @media(prefers-color-scheme:dark){:root{background:#16191e;color:#e5edf6;--bg:#20252c;--line:#404b59;--dim:#b2c1d1;--blue:#87c7ff}}
+[data-palette="lagoon"]{--coast:#103744;--horizon:#227e87;--foam:#7edac3;--sun:#ffc47f}
+:root[data-palette="lagoon"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#f2f7f6;--ink:#103339;--muted:#4e6970;--rule:#d4e4e2;--brand:#006d66;--soft:#d9f2ec}
+:root[data-palette="lagoon"][data-mode=night]{color-scheme:dark;--bg:#0c1e24;--paper:#142e34;--ink:#e9f8f7;--muted:#a4c5c9;--rule:#305056;--brand:#6ce4cd;--soft:#154845}
+[data-palette="cobalt"]{--coast:#102954;--horizon:#326ad2;--foam:#83d2ff;--sun:#ffdca2}
+:root[data-palette="cobalt"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#f2f6fd;--ink:#102951;--muted:#4a637f;--rule:#d5e2f2;--brand:#235ac2;--soft:#e0ecff}
+:root[data-palette="cobalt"][data-mode=night]{color-scheme:dark;--bg:#0c1729;--paper:#152641;--ink:#e8f1ff;--muted:#a6beda;--rule:#304869;--brand:#8ebaff;--soft:#1e3d6b}
+[data-palette="iris"]{--coast:#2d205a;--horizon:#7751ae;--foam:#e3b1ff;--sun:#ffb896}
+:root[data-palette="iris"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#f7f5fd;--ink:#292141;--muted:#665980;--rule:#e3ddf2;--brand:#6842b0;--soft:#eee6ff}
+:root[data-palette="iris"][data-mode=night]{color-scheme:dark;--bg:#1b162a;--paper:#2a2141;--ink:#f6edff;--muted:#c7b8df;--rule:#4d3c64;--brand:#c9adff;--soft:#453269}
+[data-palette="coral"]{--coast:#521d39;--horizon:#bc4f53;--foam:#ff9b78;--sun:#ffe79d}
+:root[data-palette="coral"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#fff6f3;--ink:#40252c;--muted:#78535a;--rule:#f0dcd6;--brand:#a63c2d;--soft:#ffe5db}
+:root[data-palette="coral"][data-mode=night]{color-scheme:dark;--bg:#28171c;--paper:#3b2229;--ink:#ffeee9;--muted:#e4bdb6;--rule:#60404b;--brand:#ffad92;--soft:#61342e}
+[data-palette="pine"]{--coast:#153838;--horizon:#416f50;--foam:#afd58a;--sun:#ffe4a3}
+:root[data-palette="pine"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#f3f7ef;--ink:#1e352b;--muted:#516651;--rule:#d8e4cf;--brand:#306837;--soft:#e0efcf}
+:root[data-palette="pine"][data-mode=night]{color-scheme:dark;--bg:#111f1b;--paper:#1c3029;--ink:#e6f6e7;--muted:#b1ccbd;--rule:#344f43;--brand:#a5df95;--soft:#295139}
+[data-palette="ink"]{--coast:#202c3e;--horizon:#52657b;--foam:#bbcfdf;--sun:#f5f3e3}
+:root[data-palette="ink"][data-mode=day]{color-scheme:light;--paper:#fff;--bg:#f4f5f7;--ink:#1a2432;--muted:#535e6e;--rule:#d8dfe6;--brand:#3b526a;--soft:#e3ebf2}
+:root[data-palette="ink"][data-mode=night]{color-scheme:dark;--bg:#151a20;--paper:#222932;--ink:#eff3f8;--muted:#b5bfce;--rule:#3e4854;--brand:#c2d4e8;--soft:#344353}
+:root[data-mode]{background:var(--bg);color:var(--ink);--accent:var(--brand);--line:var(--rule);--dim:var(--muted);--blue:var(--brand)}
+:root[data-mode] body,:root[data-mode] footer{background:var(--bg);color:var(--ink)}
+:root[data-mode] :is(article,section,aside,input,select,button,#list label){background:var(--paper);color:var(--ink);border-color:var(--rule)}
+:root[data-mode] :is(p,small){color:var(--muted)}
+:root[data-mode] :is(.primary,button.active){background:var(--brand);color:var(--paper)}
+:root[data-mode] :is(button:hover,#list label:has(:checked)){color:var(--brand);background:var(--soft);border-color:var(--brand)}
+:root[data-depth=on] :is(article,section,aside,#list label){box-shadow:0 3px 0 var(--rule)}
+header{gap:8px;flex-wrap:wrap}
 </style>
 <header><h1>视频学习记录</h1><nav><button id="refresh">刷新</button><button id="scan">检查队列</button><button id="toggle">暂停</button></nav></header>
 <article><h2 id="totals">正在读取记录…</h2><span id="state"></span><span id="notice" role="status"></span></article>
@@ -79,4 +105,12 @@ async function show(x){
 }
 $('refresh').onclick=run(refresh);$('scan').onclick=run(()=>action('scan'));$('toggle').onclick=run(()=>action(paused?'continue':'pause'))
 run(refresh)()
+api.ready().then(async()=>{
+ const a=await api.apiPost('studio',{op:'appearance'}),prefs=(a.data?.status?a.data:a).data||{}
+ const {dataset}=document.documentElement,mq=matchMedia('(prefers-color-scheme: dark)')
+ dataset.palette=prefs.palette||'lagoon';dataset.depth=prefs.depth?'on':'off'
+ const update=()=>dataset.mode=['night','day'].includes(prefs.theme)?prefs.theme:mq.matches?'night':'day'
+ update();mq.addEventListener('change',update)
+}).catch(()=>{})
+
 </script></html>
