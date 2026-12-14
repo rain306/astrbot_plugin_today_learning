@@ -181,6 +181,7 @@ class TodayLearning(Star):
         from .archive_delta import start
 
         self._archive_pass = start(self)
+        self.exchange.sync.start()
         if self.config.get("external_socket") and hasattr(asyncio, "start_unix_server"):
             try:
                 await self.public_voice.start()
@@ -188,6 +189,7 @@ class TodayLearning(Star):
                 logger.warning("同机后台通信不可用")
 
     async def terminate(self):
+        await self.exchange.sync.stop()
         if hasattr(self, "overview"):
             self.overview.closed = True
         if getattr(self, "fx_task", None):

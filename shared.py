@@ -51,6 +51,8 @@ def engine(plugin):
 class PublicExchange:
     def __init__(self, plugin):
         self.p = plugin
+        from .activity_sync import Sync
+        self.sync = Sync(self)
         self.lock = asyncio.Lock()
         self.sampler = None
         self._public_terms = (None, ())
@@ -107,6 +109,8 @@ class PublicExchange:
             data = load(self.path()) or {}
             if key in data:
                 return False
+            if kind != "feedback" and self.p.config.get("enable_memory") and self.p.config.get("use_living_memory", True):
+                row["sync"] = "pending"
             data[key] = row
             data = {
                 k: v
@@ -116,31 +120,8 @@ class PublicExchange:
             if key not in data:
                 return False
             dump(self.path(), data)
-        if kind != "feedback" and self.p.config.get("enable_memory"):
-            try:
-                lm = engine(self.p)
-                if lm:
-                    sid = scope(self.p.config)
-                    await asyncio.wait_for(
-                        lm.add_memory(
-                            self.describe(row),
-                            session_id=sid,
-                            persona_id=persona,
-                            importance=0.48,
-                            metadata=dict(
-                                source="public_tieba",
-                                category="verified_public_activity",
-                                activity_key=key,
-                                public_scope=sid,
-                                public_at=stamp,
-                            ),
-                        ),
-                        3,
-                    )
-            except Exception as e:
-                logger.warning(
-                    "公开经历已保存在插件，记忆同步暂不可用 (%s)", type(e).__name__
-                )
+        if row.get("sync") == "pending":
+            self.sync.start()
         return True
 
     @staticmethod

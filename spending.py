@@ -261,6 +261,12 @@ def status(p):
     def add(title, body, level="attention"):
         alerts.append(dict(title=title, body=body, level=level))
 
+    if sid and getattr(p,"exchange",None):
+        rows=read(p.exchange.path()).values()
+        pending=sum(x.get("sync") in ("pending","sending") for x in rows)
+        stuck=sum(x.get("sync")=="attention" for x in rows)
+        if pending or stuck:
+            add("公开经历同步", f"等待核对 {pending} 条，需检查 {stuck} 条。已保留本地经历。", "attention" if stuck else "info")
     if fx.get("stale"):
         add(
             "汇率待更新",
