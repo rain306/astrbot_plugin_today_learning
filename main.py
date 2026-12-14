@@ -182,6 +182,8 @@ class TodayLearning(Star):
 
         self._archive_pass = start(self)
         self.exchange.sync.start()
+        from .style_retirement import watch
+        self.retirement_task = asyncio.create_task(watch(self), name="style-retirement")
         if self.config.get("external_socket") and hasattr(asyncio, "start_unix_server"):
             try:
                 await self.public_voice.start()
@@ -189,6 +191,9 @@ class TodayLearning(Star):
                 logger.warning("同机后台通信不可用")
 
     async def terminate(self):
+        if task := getattr(self, "retirement_task", None):
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         await self.exchange.sync.stop()
         if hasattr(self, "overview"):
             self.overview.closed = True

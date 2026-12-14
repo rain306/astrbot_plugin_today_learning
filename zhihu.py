@@ -1057,6 +1057,10 @@ class ZhihuArchive:
                             blind_passed=job.get("blind_passed"),
                         )
                     progress[field] = record_id
+                    if field in ("memory_id", "style_adoption") and group == scope(config):
+                        from .style_retirement import link
+                        from .integrations import _style_source
+                        link(self.plugin, group, progress, _style_source(platform, source["topic"], url))
                     if field == "style_adoption" and record_id == "approved":
                         publish(self.plugin, url, job)
                     self._write(self.learning_path, state)

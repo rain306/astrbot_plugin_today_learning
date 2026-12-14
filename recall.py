@@ -484,6 +484,9 @@ class Recall:
         self.recent = {k: v for k, v in self.recent.items() if now - v < 900}
         self.recent[(group, url)] = now
         if medium == "technique":
+            from .public_voice import file_for
+            if url not in load(file_for(self.plugin)):
+                return
             return (
                 "已通过跨话题盲测的一种可选写法。只借关系，用眼前的人与事回一句。别复述原话，不合适就忽略。"
                 + title
