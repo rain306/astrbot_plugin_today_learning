@@ -55,6 +55,8 @@ def screen_material(source):
         material["仅供理解的前后文，不参与行号引用"] = source["nearby"]
     if source.get("origin") == "dialogue" and source.get("insight"):
         material["待核实的角度，不是台词"] = source["insight"]
+    if source.get("subtitle_variants"):
+        material["画面字幕对应行号与B站异文（仅辅助辨音，不另编号）"] = source["subtitle_variants"]
     return material
 
 

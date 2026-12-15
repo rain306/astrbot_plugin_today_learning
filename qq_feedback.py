@@ -146,7 +146,7 @@ class GroupFeedback:
         if not self.enabled() or event.get_platform_name() != "aiocqhttp":
             return
         g = str(event.get_group_id() or "")
-        if g not in self.arc._learning_groups():
+        if not self.coop.matches_group(event):
             return
         try:
             from .public_voice import owner, selected
@@ -157,11 +157,7 @@ class GroupFeedback:
                 from astrbot.api.message_components import Reply
 
                 if not any(isinstance(c, Reply) for c in event.message_obj.message):
-                    if (
-                        event.unified_msg_origin
-                        == self.cfg["zhihu_learning_platform_id"] + ":GroupMessage:" + g
-                    ):
-                        self.coop.previous[g] = str(event.message_obj.message_id or "")
+                    self.coop.previous[g] = str(event.message_obj.message_id or "")
                     return
             if not await self.plugin.exchange.valid(owner(self.cfg)) or await selected(
                 self.context, event
@@ -169,8 +165,12 @@ class GroupFeedback:
                 self.coop.sent.pop(g, None)
                 return
             if outgoing:
+                previous = self.coop.sent.get(g)
                 self.coop.outgoing(event, clean_turn, now)
-                self.plugin.weights.sent(event, g, now)
+                saved = self.coop.sent.get(g)
+                if saved and saved is not previous:
+                    self.plugin.weights.count("sent")
+                    self.plugin.weights.sent(event, g, now)
             else:
                 visual = ""
                 if (

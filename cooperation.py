@@ -159,15 +159,24 @@ class Cooperation:
             sender, g
         )
 
+    def matches_group(self, event):
+        """Match only the configured adapter and AstrBot's two QQ session formats."""
+        platform = str(self.cfg.get("zhihu_learning_platform_id") or "").strip()
+        group = str(event.get_group_id() or "")
+        sender = str(event.get_sender_id() or "")
+        if (not platform or not group.isdigit() or not sender.isdigit()
+                or event.get_platform_name() != "aiocqhttp"
+                or group not in self.plugin.zhihu_archive._learning_groups()):
+            return False
+        adapter = getattr(event, "get_platform_id", None)
+        if callable(adapter) and adapter() != platform:
+            return False
+        prefix = f"{platform}:GroupMessage:"
+        return str(event.unified_msg_origin) in (prefix + group, prefix + sender + "_" + group)
+
     def identity(self, event):
         g = str(event.get_group_id() or "")
-        platform = self.cfg.get("zhihu_learning_platform_id", "")
-        if (
-            not g
-            or not platform
-            or event.get_platform_name() != "aiocqhttp"
-            or event.unified_msg_origin != f"{platform}:GroupMessage:{g}"
-        ):
+        if not self.matches_group(event):
             return None
         me = str(event.get_self_id() or "")
         sender = str(event.get_sender_id() or "")
@@ -225,13 +234,7 @@ class Cooperation:
 
     def incoming(self, event, clean, empty, reject, now, visual=""):
         g = str(event.get_group_id() or "")
-        if (
-            event.get_platform_name() != "aiocqhttp"
-            or event.unified_msg_origin
-            != self.cfg.get("zhihu_learning_platform_id", "") + ":GroupMessage:" + g
-        ):
-            return
-        if g not in self.plugin.zhihu_archive._learning_groups():
+        if not self.matches_group(event):
             return
         mid = str(getattr(event.message_obj, "message_id", "") or "")
         if not mid or self.previous.get(g) == mid:
@@ -291,6 +294,9 @@ class Cooperation:
             _, _, prev, answer, key = last
         else:
             return
+        # Only an adjacent, same-speaker turn, or a verified quote of that turn.
+        if prev and not visual and not reject.search(feedback) and hasattr(event,"set_extra"):
+            event.set_extra("_today_adjacent", (event.unified_msg_origin, sender, prev, answer, feedback))
         item = {
             "关系": "引用原回复" if replies else "同一群友紧接的三轮对话",
             "上文": prev,

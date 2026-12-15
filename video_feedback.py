@@ -14,6 +14,12 @@ class Weights:
         self.path = p.catalog.directory / "video-weights.json"
         self.rows = read(self.path)
         self.turns = {}
+        self.stats = {}
+
+    def count(self, stage):
+        # No event data, user IDs or content. Counters reset on plugin reload.
+        counters = self.stats.setdefault(scope(self.p.config), {})
+        counters[stage] = counters.get(stage, 0) + 1
 
     def key(self, origin, url):
         return digest(scope(self.p.config) + "|" + origin + "|" + url)
@@ -49,16 +55,18 @@ class Weights:
         trick = shared.get("接梗思路", "")
         if not trick and not content.startswith("已通过跨话题盲测"):
             return
+        from .voice_examples import examples, render
         match = [
             (url, v["sample"]["technique"])
             for url, v in read(file_for(self.p)).items()
             if v["platform"] == "bili"
             and (
-                v["sample"]["technique"] == trick or v["sample"]["technique"] in content
+                render(examples(v)) in (trick, content.removeprefix("已通过跨话题盲测 · ")) and examples(v)
             )
         ]
         if len(match) == 1 and hasattr(event, "set_extra"):
             event.set_extra("_today_method", (scope(self.p.config), *match[0]))
+            self.count("offered")
 
     def sent(self, event, g, now):
         saved = self.p.feedback.coop.sent.get(g)
@@ -72,11 +80,13 @@ class Weights:
             return
         self.turns = {k: v for k, v in self.turns.items() if now - v[0] < 7800}
         origin = str(event.unified_msg_origin)
+        if saved[4] in self.turns:
+            return
         self.turns[saved[4]] = (now, origin, mark)
         row = self.rows.setdefault(
             self.key(origin, mark[1]), dict(last=now, score=0, n=0)
         )
-        row.update(used=now, group=self.p.feedback.group_key(g))
+        row.update(used=now, group=self.p.feedback.group_key(g), sent=row.get("sent", 0) + 1, persona=mark[0])
         write(self.path, self.rows)
 
     async def apply(self, token, item):
@@ -86,6 +96,7 @@ class Weights:
         at, origin, (sid, url, tech) = link
         if sid != scope(self.p.config) or time.time() - at > 7800:
             return
+        self.count("linked")
         cfg = self.p.config
         r = _model_json(
             await generate(
@@ -152,9 +163,10 @@ class Weights:
                 or time.time() < row.get("next", 0)
             ):
                 continue
+            from .voice_examples import render, examples
             sample = next(
                 (
-                    v["sample"]
+                    render(examples(v))
                     for url, v in read(file_for(self.p)).items()
                     if digest(url) == row["reference"]
                 ),

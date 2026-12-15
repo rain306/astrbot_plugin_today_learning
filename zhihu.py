@@ -976,7 +976,11 @@ class ZhihuArchive:
         context, config = self.plugin.context, self.plugin.config
         platform = job.get("platform", "zhihu")
         platform_id = str(config.get("zhihu_learning_platform_id") or "").strip()
-        source, sample = job["source"], job["sample"]
+        from .voice_examples import reviewed
+        source, sample = job["source"], reviewed(job)
+        if sample is None:
+            self._finish_learning(url, state, "transfer_rejected")
+            return
         if platform == "bili" and "version" not in job:
             job["version"] = await self.plugin.course.snapshot(url, job, targets)
             self._write(self.learning_path, state)

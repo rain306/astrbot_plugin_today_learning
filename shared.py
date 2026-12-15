@@ -148,7 +148,7 @@ class PublicExchange:
                         (
                             url,
                             trick,
-                            pairs(trick + " " + str(sample.get("situation", ""))),
+                            pairs(trick + " " + str(sample.get("situation", "")) + " " + str(sample.get("trigger",""))),
                         )
                     )
             rows = tuple(items)
@@ -348,4 +348,9 @@ class PublicExchange:
                 result["公开知识"] = result.get("公开知识") or note
         if style and cfg.get("style_clip_transfer_enabled", True):
             result["语气"] = cfg.get("style_clip_transfer_instructions", "")[:1400]
+        if style and ("接梗思路" in result or str(result.get("引文", "")).startswith("已通过跨话题盲测")):
+            from .public_voice import file_for
+            from .voice_examples import present
+            if not str(result.get("引文","")).startswith("已通过跨话题盲测 · "):
+                present(result, load(file_for(self.p)) or {})
         return result if await self.valid(persona) else {}

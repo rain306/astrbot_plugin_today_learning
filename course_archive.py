@@ -454,11 +454,18 @@ def public_lines(rows):
 
 
 def clip_source(job):
+    variants = []
     lines = []
     for cue in job["dialogue"]:
         text = cue["hard"] or cue["text"]
         if text and (not lines or lines[-1] != text):
             lines.append(text)
+        alt = cue.get("text") or ""
+        if (cue.get("hard") and alt and not cue.get("ad") and not _SUSPECT.search(alt)
+                and _comparison_text(alt) != _comparison_text(text)):
+            pair = [len(lines), clean(alt, 120)]
+            if pair[1] and pair not in variants:
+                variants.append(pair)
     kind = job.get("kind", "dialogue")
     if kind == "comment":
         lines.append("视频标题：" + job["title"])
@@ -468,6 +475,7 @@ def clip_source(job):
     )
     return dict(
         origin=kind,
+        subtitle_variants=variants,
         topic=job["topic"],
         title=job["title"],
         excerpt=" / ".join(lines),

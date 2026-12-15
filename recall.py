@@ -354,7 +354,7 @@ class Recall:
                 weight = self.plugin.weights.weight(group, entry[1])
                 if weight:
                     style_hits.append((float(scores[i]) * weight, entry))
-            style_hits = sorted(style_hits, key=lambda x: -x[0])[:2]
+            style_hits = sorted(style_hits, key=lambda x: -x[0])[:4]
         strongest = next(
             (float(scores[i]) for i in order if cache[1][i][0] != "technique"), 0.0
         )
@@ -448,7 +448,13 @@ class Recall:
         from .learning_config import choose
 
         pid = choose(cfg, "recall_gate_provider")
-        items = {str(i): [item[2], item[3]] for i, (_, item) in enumerate(choices, 1)}
+        items = {}
+        for i, (_, item) in enumerate(choices, 1):
+            if item[0] == "technique":
+                sample = json.loads(item[2])
+                items[str(i)] = ["接法", sample.get("technique",""), sample.get("trigger","")]
+            else:
+                items[str(i)] = [item[2], item[3]]
         async with self.lock:
             answer = await _generate(
                 self.plugin.context,
@@ -485,8 +491,13 @@ class Recall:
         self.recent[(group, url)] = now
         if medium == "technique":
             from .public_voice import file_for
-            if url not in load(file_for(self.plugin)):
+            rec = (load(file_for(self.plugin)) or {}).get(url)
+            if not rec:
                 return
+            if rec.get("platform") == "bili":
+                from .voice_examples import render, examples, PREFIX
+                text = render(examples(rec))
+                return PREFIX + " · " + text if text else None
             return (
                 "已通过跨话题盲测的一种可选写法。只借关系，用眼前的人与事回一句。别复述原话，不合适就忽略。"
                 + title

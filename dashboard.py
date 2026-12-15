@@ -191,6 +191,22 @@ class Dashboard:
             ["历史盲评通过", passed],
             ["人格可用手法", len(load(file_for(p)))],
         ]
+        from .voice_examples import examples
+        from .public_voice import scope as voice_scope
+        voices = [v for v in load(file_for(p)).values() if v.get("platform") == "bili"]
+        signals = [v for v in p.weights.rows.values() if v.get("persona") == voice_scope(c)]
+        diag = p.weights.stats.get(voice_scope(c), {})
+        metrics.extend([
+            ["视频接话示例", sum(len(examples(v)) for v in voices)],
+            ["携带参考的群回复", sum(v.get("sent", 0) for v in signals)],
+            ["视频手法反馈计分次数", sum(v.get("n", 0) for v in signals)],
+            ["本次加载 · 群聊文本请求", diag.get("request",0)],
+            ["本次加载 · 已关联群回复", diag.get("sent",0)],
+            ["本次加载 · 视频示例注入", diag.get("offered",0)],
+            ["本次加载 · 连续接话", diag.get("adjacent",0)],
+            ["本次加载 · 保留自学习示例", diag.get("partner",0)],
+            ["本次加载 · 视频反馈送评", diag.get("linked",0)],
+        ])
         for k, title, key, detail in [
             (
                 "tieba",

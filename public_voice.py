@@ -75,6 +75,9 @@ def publish(plugin, url, job):
             if k in sample
         }
     records[url] = dict(platform=job.get("platform", "zhihu"), sample=sample)
+    if job.get("platform") == "bili" and job.get("transfer_check"):
+        from .voice_examples import choices
+        records[url]["dialogues"] = choices(job)
     dump(path, records)
 
 
@@ -90,6 +93,11 @@ async def save_public_note(plugin, job, url):
     note = (
         "公开作品手法参考，非自身经历。" + job["sample"]["technique"] + "\n来源 " + url
     )
+    if job.get("platform") == "bili":
+        from .voice_examples import reviewed
+        picked = reviewed(job)
+        if picked:
+            note = "公开作品接话示例，非自身经历。\n群友：" + picked["situation"] + "\n接话：" + picked["expression"] + "\n来源 " + url
     if engine is None:
         from .partners import store
 

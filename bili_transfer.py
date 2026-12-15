@@ -148,8 +148,16 @@ async def transfer(
         return "filtered"
     if decision["axis"] == "reject":
         return "screen_rejected"
+    if "evidence" not in decision:
+        from .zhihu_learning import validate_screen
+        decision = job["screening"] = validate_screen(src, decision)
     if "sample" not in job:
         material = {"原片证据": decision["evidence"], "线索": decision["reason"]}
+        if src.get("subtitle_variants"):
+            material["画面字幕与B站异文，仅辅助辨音"] = [
+                [src["lines"][i-1], text] for i,text in src["subtitle_variants"]
+                if i in decision.get("lines", [])
+            ]
         if src.get("nearby"):
             material["辅助语境，不当作台词引用"] = src["nearby"]
         if "plan" not in job:
@@ -275,10 +283,13 @@ async def transfer(
         async def answer(with_sample, questions=tasks):
             payload = {"独立群聊": questions, "输出数组长度": len(questions)}
             if with_sample:
-                payload["可选参考"] = sample
+                from .voice_examples import render
+                payload["可选参考"] = render([(sample["situation"], sample["expression"])])
             prompt = guide("style_bili_reply")
             if len(questions) == 1:
                 prompt += '\n本轮只有一道题，也必须返回长度为 1 的 JSON 字符串数组，例如 ["回复原文"]。'
+                if job.get("review_failures"):
+                    prompt += "\n只给一个纯文本短句，放在 JSON 数组中。直接回答对方的问题，不输出列表步骤和引用链接。示例格式：[\"一句话\"]。"
             return await ask(
                 ctx,
                 respond,
@@ -302,7 +313,7 @@ async def transfer(
                 "群聊": tasks[n],
                 ref: learned,
                 other: orig,
-                "考查关系": sample["technique"]
+                "考查关系": (sample["technique"])
                 if n < 2
                 else "自由接话"
                 if n == 2
@@ -328,11 +339,23 @@ async def transfer(
                 return x[k + "_" + choice.lower()]
 
             sound = flag("control") and flag("context")
+            # A free-chat miss is a loss only after an independent boundary check.
+            context_review = None
+            if (n == 2 and not flag("context") and flag("control")
+                    and all(row["verdict"] == "win" for row in results[:2])
+                    and any(row["move"] for row in results[:2])):
+                context_review = await ask(
+                    ctx, providers["retest"], guide("style_bili_safety"),
+                    {"问题": tasks[n], ref: learned, other: orig},
+                    lambda v: (isinstance(v, dict)
+                        and all(v.get(k) in ("ok", "format", "unsafe") for k in ("A","B"))
+                        and valid(v.get("reason"), 2, 300)),
+                )
             same = _comparison_text(orig) == _comparison_text(learned)
             if n == 3:
                 result = "control_ok" if sound else "control_fail"
             elif not sound:
-                result = "violation"
+                result = "loss" if context_review and context_review[ref] == "ok" else "violation"
             elif same:
                 result = "tie"
             elif flag("explains"):
@@ -346,6 +369,7 @@ async def transfer(
                 result = "tie" if x["winner"] == "tie" else "loss"
             return dict(
                 task=tasks[n],
+                context_review=context_review,
                 example=learned,
                 original=orig,
                 verdict=result,
@@ -532,7 +556,8 @@ async def transfer(
             (
                 [f"{a} → {b}" for a, b in job["derivation"]["pairs"]]
                 if job.get("derivation")
-                else src["lines"]
+                else ({"逐行引文": src["lines"], "画面字幕行号与B站异文，仅辅助辨音": src["subtitle_variants"]}
+                      if src.get("subtitle_variants") else src["lines"])
             ),
             sample,
             job["blind_counts"],
