@@ -123,6 +123,50 @@ def vector(values):
     return x / np.linalg.norm(x)
 
 
+def source_stamp(root, sid, voices):
+    """Track every input of sections(), including new archives and missing files."""
+    from .video_store import archives, roots
+
+    fingerprint = hashlib.sha256()
+
+    def track(path):
+        fingerprint.update(str(path).encode("utf8", "surrogatepass"))
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            fingerprint.update(b":missing;")
+        else:
+            fingerprint.update(
+                f":{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns};".encode()
+            )
+
+    if voices:
+        track(voices)
+    for directory, pattern in (("documents", "*.md"), ("tieba-sources", "*.json")):
+        for path in (root / directory).glob(pattern):
+            track(path)
+    for path in roots(root, sid):
+        track(path / "index.json")
+    for _, folder, _ in archives(root, sid):
+        for name in (
+            "lookup.json", "aligned.json", "timeline.json", "danmaku.json",
+            "evidence.json", "candidates.json", "supplement/candidates.json", "audience.json",
+        ):
+            track(folder / name)
+    return fingerprint.digest()
+
+
+def vector_stamp(db):
+    result = []
+    for path in (db, db.with_name(db.name + "-wal")):
+        try:
+            st = path.stat()
+            result.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        except FileNotFoundError:
+            result.append(None)
+    return tuple(result)
+
+
 class Recall:
     def __init__(self, plugin):
         self.plugin = plugin
@@ -134,6 +178,10 @@ class Recall:
         self.lock = asyncio.Semaphore(2)
         self.query_vectors = {}
         self.inflight = {}
+        self.refresh_lock = asyncio.Lock()
+        self.last_inputs = None
+        self.ready_scope = ""
+        self.report_reuse = False
 
     def start(self):
         if self.plugin.config.get("recall_enabled", True):
@@ -180,16 +228,16 @@ class Recall:
         with closing(self.open()) as db, db:
             db.executemany("INSERT OR REPLACE INTO vec VALUES(?,?,?)", batch)
 
-    def activate(self, token, rows, vectors):
+    @staticmethod
+    def build_cache(token, rows, vectors):
         keys = [k for k in rows if k in vectors]
         if keys:
-            self.cache = (
+            return (
                 token,
                 [rows[k] for k in keys],
                 np.stack([vectors[k] for k in keys]),
             )
-        else:
-            self.cache = None
+        return None
 
     def video_ready(self, bv, page):
         from .public_voice import scope
@@ -199,31 +247,13 @@ class Recall:
             bv, page, 0
         )[:-1] in getattr(self, "video_links", set())
 
-    async def refresh(self):
-        self.ready_scope = ""
-        if not self.plugin.context.get_all_embedding_providers():
-            self.cache = None
-            return
-        prov, token = await self.model()
-        cfg = self.plugin.config
-        forums = {
-            s.strip().removesuffix("吧")
-            for s in cfg.get("tieba_learning_forums", [])
-            if isinstance(s, str)
-        }
-        from .public_voice import scope
-
-        sid = scope(cfg)
-        rows = await asyncio.to_thread(material, self.root, forums, sid)
-        if scope(cfg) != sid:
-            return
-        from .public_voice import file_for, owner
-
-        if owner(cfg):
-            for url, rec in load(file_for(self.plugin)).items():
+    def _read_sources(self, forums, sid, voices, include_alt, token):
+        rows = material(self.root, forums, sid)
+        if voices:
+            for url, rec in load(voices).items():
                 pattern = rec["sample"]
                 alt = rec.get("alternate")
-                if alt and cfg.get("dedup_examples"):
+                if alt and include_alt:
                     pattern = dict(
                         pattern,
                         alternate={k: alt[k] for k in ("situation", "expression")},
@@ -235,11 +265,58 @@ class Recall:
                     content,
                     pattern.get("situation", "") + " " + pattern["technique"],
                 )
-        vectors = await asyncio.to_thread(self.read, token, rows)
-        if scope(cfg) != sid:
-            return
-        self.activate(token, rows, vectors)
+        vectors = self.read(token, rows)
         pending = [k for k in rows if k not in vectors]
+        return rows, vectors, pending, self.build_cache(token, rows, vectors)
+
+    async def refresh(self):
+        async with self.refresh_lock:
+            await self._refresh()
+
+    async def _refresh(self):
+        from .public_voice import file_for, owner, scope
+
+        if not self.plugin.context.get_all_embedding_providers():
+            self.cache = self.last_inputs = None
+            self.ready_scope = ""
+            return
+        prov, token = await self.model()
+        cfg = self.plugin.config
+
+        def settings():
+            return (
+                scope(cfg),
+                frozenset(s.strip().removesuffix("吧") for s in cfg.get("tieba_learning_forums", [])
+                          if isinstance(s, str)),
+                bool(cfg.get("dedup_examples")),
+            )
+
+        sid, forums, include_alt = initial = settings()
+        voices = file_for(self.plugin) if owner(cfg) else None
+        started = time.monotonic()
+        source = await asyncio.to_thread(source_stamp, self.root, sid, voices)
+        before = await asyncio.to_thread(vector_stamp, self.db)
+        if initial != settings():
+            return
+        if self.cache is not None and self.last_inputs == (initial, token, source, before):
+            if self.report_reuse:
+                logger.info("原文索引无变化，复用 %d 条，检查耗时 %.1f ms",
+                            len(self.cache[1]), (time.monotonic() - started) * 1000)
+                self.report_reuse = False
+            return
+        self.last_inputs = None
+        self.ready_scope = ""
+        rows, vectors, pending, partial = await asyncio.to_thread(
+            self._read_sources, forums, sid, voices, include_alt, token
+        )
+        if initial != settings():
+            return
+        if pending:
+            if source != await asyncio.to_thread(source_stamp, self.root, sid, voices):
+                return
+            if initial != settings():
+                return
+            self.cache = partial
         for n in range(0, len(pending), 10):
             keys = pending[n : n + 10]
             texts = [
@@ -257,10 +334,17 @@ class Recall:
             )
             vectors.update(batch)
             await asyncio.sleep(0.25)
-        if scope(cfg) != sid:
+        complete = await asyncio.to_thread(self.build_cache, token, rows, vectors) if pending else partial
+        after = await asyncio.to_thread(vector_stamp, self.db)
+        if source != await asyncio.to_thread(source_stamp, self.root, sid, voices):
             return
-        self.activate(token, rows, vectors)
+        if initial != settings():
+            return
+        self.cache = complete
         if len(vectors) == len(rows) and scope(cfg) == sid:
+            if pending or before == after:
+                self.last_inputs = (initial, token, source, after)
+                self.report_reuse = True
             self.ready_scope = sid
             from collections import Counter
 
@@ -278,6 +362,9 @@ class Recall:
                 for v in rows.values()
                 if v[0] == "bili_scene"
             }
+        elapsed = time.monotonic() - started
+        if elapsed >= 3:
+            logger.info(f"原文索引后台刷新 {elapsed:.2f}s，条目 {len(rows)}，新增 {len(pending)}")
         if pending:
             logger.info(f"跨平台原文索引新增 {len(pending)}，可查 {len(vectors)}")
 

@@ -28,6 +28,7 @@ class Sync:
         self.ex=exchange
         self.wake=asyncio.Event()
         self.worker=None
+        self._idle=None
 
     def start(self):
         if self.worker is None or self.worker.done():
@@ -51,11 +52,22 @@ class Sync:
 
     async def change(self,path,key,**kw):
         async with self.ex.lock:
-            data=load(path)
+            data=await asyncio.to_thread(load, path)
             if key not in data:return False
             data[key].update(kw)
             dump(path,data)
             return True
+
+    def _pending(self, path, sid):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return None, {}
+        stamp = (sid, path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if stamp == self._idle:
+            return stamp, {}
+        pending = {k: v for k, v in load(path).items() if v.get("sync") in ("pending", "sending")}
+        return (None if pending else stamp), pending
 
     async def flush(self):
         from .shared import engine, tag
@@ -65,7 +77,10 @@ class Sync:
         if not all(cfg.get(k,True) for k in ('enable_memory','share_activity','use_living_memory')) or not await ex.valid(persona):return
         sid=scope(cfg)
         path=ex.path()
-        for key,row in load(path).items():
+        self._idle, pending = await asyncio.to_thread(self._pending, path, sid)
+        if scope(cfg) != sid or ex.path() != path:
+            return
+        for key,row in pending.items():
             if row.get('sync') not in ('pending','sending') or row.get('due',0)>time.time():continue
             if row['kind'] not in ('ordinary','topic','followup') or row['at']<time.time()-30*86400:continue
             if key!=tag('publication'+row['tid']+'/'+row['pid']):continue
