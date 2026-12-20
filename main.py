@@ -76,6 +76,10 @@ class TodayLearning(Star):
             if not config.get(k)
         ]
 
+    async def tieba_examples(self, request):
+        from .tieba_examples import offer
+        return await offer(self, request)
+
     async def public_context(self, persona, text, origin="tieba"):
         await self._defaults()
         return await self.exchange.query(persona, text, origin)

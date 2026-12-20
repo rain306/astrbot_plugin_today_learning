@@ -94,6 +94,12 @@
         "description": "公开经历写入超时（秒）",
         "default": 20,
         "hint": "后台同步已回读确认的贴吧经历。超时后先核对记忆编号，再决定是否重试。范围 3 至 120 秒。"
+      },
+      "overview_seconds": {
+        "type": "int",
+        "default": 30,
+        "description": "概览统计缓存（秒）",
+        "hint": "仅缓存归档统计，0 关闭，最长 300 秒。"
       }
     }
   },
@@ -1464,6 +1470,18 @@
         "default": true,
         "description": "汇总群聊反馈",
         "hint": "仅在群聊反馈已启用且人格匹配时生效。"
+      },
+      "tieba_transfer": {
+        "type": "bool",
+        "default": true,
+        "description": "向今日贴吧推荐跨话题例句",
+        "hint": "只使用同一人格已通过的公开样例，不传递群聊内容。"
+      },
+      "tieba_transfer_count": {
+        "type": "int",
+        "default": 2,
+        "description": "每次推荐例句数",
+        "hint": "1 到 3 条。结合语境、接话方式和贴吧反馈排序，模型可以全部不用。"
       }
     }
   },

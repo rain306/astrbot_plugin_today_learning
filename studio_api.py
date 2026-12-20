@@ -456,7 +456,7 @@ class Console:
                 title=str(sample.get("technique") or sample.get("situation") or "")[
                     :360
                 ],
-                body="\n".join(
+                body="手法编号 "+hashlib.sha256(url.encode()).hexdigest()[:8]+"\n"+"\n".join(
                     str(sample.get(k) or "")[:500]
                     for k in (
                         "situation",

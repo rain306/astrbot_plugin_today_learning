@@ -547,6 +547,7 @@ function home(n){
  const shortcuts=learn?[['贴吧','tieba'],['B 站','video'],['知乎','zhihu'],['QQ 群','feedback']]:[['读帖','reading'],['回帖','replies'],['发帖','posting'],['签到','sign']]
  art.append(tools(...shortcuts.map(([k,g],i)=>button(k,()=>go('settings',g),(learn?data.rows[i]?.[3]:get(['read_enabled','top_level_enabled','topic_enabled','sign_enabled'][i]))?'on':''))))
  n.append(art,add(el('div',null,'stats'),...data.metrics.map(([name,v])=>box(s(name),el('b',v,'mono')))))
+ if(data.metrics.some(([name])=>name.includes('贴吧提供例句')))n.append(s(zh('在语料记录中搜索今日贴吧的手法编号，可查看对应例句。提供候选不代表模型选用。','Search by example ID in the library. An offer does not imply use.')))
  if(data.spend?.items?.length){
   const items=data.spend.items
   n.prepend(box(line(zh('运行告警','Alerts')+' · '+items.length,items[0].title+' · '+items[0].body),button(zh('查看告警','View'),()=>go('spendingAlerts'),'warn')))

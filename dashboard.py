@@ -180,23 +180,38 @@ class Dashboard:
                 for k in ["tieba", "bili", "zhihu"]
             ]
 
-        counts = await asyncio.to_thread(aggregate)
+        import time
+        from .public_voice import scope as owner_scope
+        stamp = (owner_scope(c), now.date())
+        ttl = max(0, min(300, int(c.get("overview_seconds",30))))
+        if not hasattr(self, "_rollup_lock"):
+            self._rollup_lock = asyncio.Lock()
+        async with self._rollup_lock:
+            cache = getattr(self, "_rollup", None)
+            if cache and cache[0] == stamp and time.monotonic()-cache[1] < ttl:
+                counts = cache[2]
+            else:
+                counts = await asyncio.to_thread(aggregate)
+                self._rollup = (stamp, time.monotonic(), counts)
         used = sum(v for k, v, b in counts)
         passed = sum(b for k, v, b in counts)
         from .bili_course import load
         from .public_voice import file_for
 
+        current_voices = await asyncio.to_thread(load,file_for(p))
         metrics = [
             ["今日计入额度", used],
             ["历史盲评通过", passed],
-            ["人格可用手法", len(load(file_for(p)))],
+            ["人格可用手法", len(current_voices)],
         ]
         from .voice_examples import examples
         from .public_voice import scope as voice_scope
-        voices = [v for v in load(file_for(p)).values() if v.get("platform") == "bili"]
+        voices = [v for v in current_voices.values() if v.get("platform") == "bili"]
         signals = [v for v in p.weights.rows.values() if v.get("persona") == voice_scope(c)]
         diag = p.weights.stats.get(voice_scope(c), {})
         metrics.extend([
+            ["本次加载 · 贴吧请求",diag.get("tieba_requests",0)],
+            ["本次加载 · 贴吧提供例句",diag.get("tieba_offers",0)],
             ["视频接话示例", sum(len(examples(v)) for v in voices)],
             ["携带参考的群回复", sum(v.get("sent", 0) for v in signals)],
             ["视频手法反馈计分次数", sum(v.get("n", 0) for v in signals)],
@@ -347,7 +362,7 @@ class Dashboard:
         return dict(
             status="ok",
             data=dict(
-                spend=spending_status(p),
+                spend=await asyncio.to_thread(spending_status,p),
                 screen_label=screen_label,
                 delta=delta,
                 steps=steps,
