@@ -816,6 +816,10 @@ function settings(n){
   const list=box()
   panels.append(list)
   if(group==='coach'&&get('coach_enabled')&&!effective('coach_provider'))list.append(p(zh('请先选择审查模型，未配置时不会运行。','Select a review model to start.')))
+  if(config.fields.some(f=>f.group===group&&f.key==='qq_brief_hint')){
+   list.append(s(get('qq_brief_mode')?zh('精简接话已开启。群聊可以接着上句演，也可以跳过不合适的梗。','Brief replies enabled. A joke is optional.'):zh('精简接话已关闭，群聊短句提示暂不生效。','Brief replies disabled. The short reply prompt is inactive.')))
+   list.append(button(prompts?zh('精简接话设置','Brief reply settings'):zh('编辑群聊提示词','Edit chat prompts'),()=>go(prompts?'settings':'prompts',group),'mini'))
+  }
   if(group==='discovery'){
    const enabled=!!get('bili_wide_screen'),model=get('bili_wide_model')||effective('bili_wide_provider')
    const mode=enabled?zh('宽筛','Wide'):zh('逐条筛选','Standard')

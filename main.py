@@ -449,7 +449,7 @@ class TodayLearning(Star):
                 from .voice_examples import CHAT
                 request.system_prompt = (request.system_prompt or "") + "\n" + (self.config.get("qq_brief_hint") or CHAT)[:360]
                 if suggestion:
-                    request.system_prompt += "\n这次只试一个转折：" + suggestion[0] + "。只说角色的原话。"
+                    request.system_prompt += "\n可借用的思路，接不上就略过：" + suggestion[0] + "。别复述提示。"
                 elif focus_hint:
                     request.system_prompt += "\n" + focus_hint
                 elif not turn:
