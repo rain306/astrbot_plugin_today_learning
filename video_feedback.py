@@ -68,8 +68,8 @@ class Weights:
             event.set_extra("_today_method", (scope(self.p.config), *match[0]))
             self.count("offered")
 
-    def sent(self, event, g, now):
-        saved = self.p.feedback.coop.sent.get(g)
+    def sent(self, event, g, now, saved=None):
+        saved = saved or self.p.feedback.coop.sent.get(g)
         mark = getattr(event, "get_extra", lambda *a: None)("_today_method", None)
         if (
             not saved
@@ -102,7 +102,7 @@ class Weights:
             await generate(
                 self.p.context,
                 choose(cfg, "bili_feedback_provider"),
-                instructions(self.p.context, cfg, "style_bili_feedback"),
+                instructions(self.p.context, cfg, "style_bili_feedback") + "\n核对回复是否真的用了该手法，指出原话落点。只有同词、同话题或群友接了别人的话，返回 kind=neutral，不计分。",
                 dict(item, 手法=tech),
             ),
             800,
@@ -144,6 +144,7 @@ class Weights:
             ),
         )
         write(self.path, self.rows)
+        self.count("assessed")
         self.turns.pop(token, None)
 
     async def reassess(self):

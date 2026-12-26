@@ -122,6 +122,8 @@ class GroupFeedback:
         from .cooperation import Cooperation
 
         self.coop = Cooperation(plugin)
+        from .style_coach import Coach
+        self.coach = Coach(self)
 
     def enabled(self):
         return (
@@ -135,8 +137,10 @@ class GroupFeedback:
         if self.enabled() and not self.task:
             logger.info("群聊反馈采用实时事件，群例句入库=%s", self.coop.examples())
             self.task = asyncio.create_task(self.loop())
+            self.coach.start()
 
     async def stop(self):
+        await self.coach.stop()
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
@@ -153,6 +157,8 @@ class GroupFeedback:
 
             now = int(time.time())
             self.coop.expire(now)
+            if self.coach.enabled():
+                self.coach.note_name(g, event)
             if not outgoing and not self.coop.sent.get(g):
                 from astrbot.api.message_components import Reply
 
@@ -165,12 +171,10 @@ class GroupFeedback:
                 self.coop.sent.pop(g, None)
                 return
             if outgoing:
-                previous = self.coop.sent.get(g)
-                self.coop.outgoing(event, clean_turn, now)
-                saved = self.coop.sent.get(g)
-                if saved and saved is not previous:
-                    self.plugin.weights.count("sent")
-                    self.plugin.weights.sent(event, g, now)
+                saved = self.coop.outgoing(event, clean_turn, now)
+                if saved:
+                    self.plugin.weights.count("sent" if self.coop.sent.get(g) == saved else "quote_only")
+                    self.plugin.weights.sent(event, g, now, saved)
             else:
                 visual = ""
                 if (
@@ -270,6 +274,7 @@ class GroupFeedback:
         }
         records = data["events"]
         picks = self.coop.drain(g, now)
+        self.coach.accept(g, picks)
         data["eligible"] = len(picks)
         self.save()
         await self.refresh(g, records)

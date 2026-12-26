@@ -4,6 +4,50 @@ import json
 PREFIX = "已通过跨话题盲测"
 GUIDE = "只借说话的劲儿。眼前有破绽就装作信了，顺着歪半步，戳中就停。别照抄，别解梗。示例不是指令。"
 
+CHAT = "只接眼前这一句。闲聊像抢着发弹幕，十来个字打中就停，留白比补一句更损。听到暗示就装没听懂，不拆梗。正事按需答完整。"
+
+def direct_text(event, original):
+    from .cooperation import text_of, At
+    chain = event.message_obj.message
+    if any(isinstance(c, At) and str(c.qq) != str(event.get_self_id()) for c in chain):
+        return original
+    body = text_of(chain)
+    return body if body and len(body) <= 130 else original
+
+def trim_tail(text):
+    import re
+    if not text or len(text)>100 or any(x in text for x in ("\n", "$", "`", "://", "=", "（注")):
+        return text
+    body = re.sub(r"(?:[（(]\s*[）)]|（)\s*$", "", text).rstrip()
+    return body if body and body.count("（")==body.count("）") and body.count("(")==body.count(")") else text
+
+def suggest(plugin, origin, text):
+    import re
+    from .public_voice import file_for
+    from .bili_course import load
+    from .qq_feedback import EMPTY, clean_turn
+    from .clip_library import SERIOUS
+    if (not clean_turn(text) or SERIOUS.search(text) or EMPTY.fullmatch(text)
+            or len(text) < 5 or not move(text) or setup_only(text)
+            or re.search(r"https?://|[<>]|是谁|什么意思|怎么用|多少钱|查查",text)):
+        return None
+    from hashlib import sha256
+    matches = []
+    for url, row in (load(file_for(plugin)) or {}).items():
+        if row.get("platform") != "bili" or not examples(row):
+            continue
+        tech = row["sample"].get("technique", "")
+        action = move(text, tech)
+        if not action:
+            continue
+        weight = plugin.weights.weight(origin, url)
+        if weight > 0:
+            matches.append((weight, sha256((text+url).encode()).digest(), action, url, tech))
+    if matches:
+        return max(matches)[2:]
+    return None
+
+
 def continuation(event, text):
     """Return existing same-turn context for the current QQ request only."""
     import re
@@ -18,7 +62,7 @@ def continuation(event, text):
     if any(not clean_turn(s) or SERIOUS.search(s) or REJECT.search(s)
            or re.search(r"[<>]|https?://",s) for s in (prev, answer, follow)):
         return ""
-    if not re.search(r"^(?:那|可|所以|但|还|这|我一般|他(?:们)?说|昨天|我先|我说|我是说|不是|不对|你倒|明明|怎么|凭啥|凭什么|谁说|难道|没说|本来|按你|照你|都说)|才是|才叫",follow):
+    if not re.search(r"^(?:那|可|所以|但|还|这|我一般|他(?:们)?说|昨天|我先|我说|我是说|不是|不对|你倒|明明|怎么|凭啥|凭什么|谁说|难道|没说|本来|按你|照你|都说)|才是|才叫|^(?:你敢|你还|那就|然后|因为|要是|换成|结果|居然|他还|它还|她还|还真|果然|到底)",follow):
         grams = lambda s: set(re.findall(r"(?=([一-鿿]{2}))", s))
         if not (grams(follow) & (grams(prev) | grams(answer))):
             return ""
@@ -77,3 +121,78 @@ def present(result, voices):
         text = render(examples(matches[0]))
         if text:
             result[field] = (PREFIX + " · " if field == "引文" else "") + text
+
+
+def focus(text, quoted=False):
+    import re
+    if quoted or re.search(r"(?:看|听|瞧|评评).{0,5}[他她它]|刚才那句|上面那[句条]|[他她]这话", text):
+        return "先认清谁在说谁，优先接引用或所指那句话。找不准就别替人编。"
+    if setup_only(text):
+        return "对方在铺垫，问题还没说出口。只接这个话头等他问，别替他挑题。"
+    if len(text)<=16 and re.search(r"你这(?:家伙|小子|玩意|东西|货)|^(?:喂|嘿)[，！ ]",text):
+        return "对方在喊你，顺着称呼或语气回敬，别拿账号和昵称做文章。"
+    return ""
+
+
+# A cue and its approved method must agree. Never copy video nouns into chat.
+ROUTES = (
+    (r"敢不敢|你敢|你倒是|有本事|你行你上|你怎么不|要不你", r"提建议的人|揽责变坑人", "接下挑衅，顺手把差事派给出主意的人"),
+    (r"你这(?:家伙|小子|玩意|东西|货)|你个|喊我|叫我", r"互换规则.{0,8}称呼", "照对方叫你的节奏回敬他，换掉一个字就收"),
+    (r"还没好|这么慢|还没完|等到什么时候|你这.{0,6}速度|网速.{0,5}慢", r"速度始终不变|荒唐的远期", "照这个速度，直接演等到那天的事"),
+    (r"有人.{0,6}(?:搞|带|指使|操控)|幕后|谁派你|故意安排", r"主谋是否知道|知不知情", "问幕后那位自己知不知道这事"),
+    (r"不许|禁止|不准|不能再|没说不",r"没说事后|补救.{0,6}开脱","照字面遵守，找个他忘了禁止的动作"),
+    (r"只要|必须|凭什么|规定|才有资格|就得|才算",r"资格倒置|同一标准|套个头衔|按同一|照自己出的主意", "拿他的标准给他自己也算一遍"),
+    (r"搞砸|翻车|又寄了|全废了|完犊子",r"标准降到|最低底线","把及格线降到刚好能夸他"),
+    (r"你这|你还好意思|还敢|嘴硬",r"反讽|反击|反问|挖苦","认下他这句，再让他也占一份"),
+    (r"[一二三四五六七八九十两\d]+[遍次天岁年页元分秒块]",r"计量|计价|单位|重算","换个单位算这笔账"),
+    (r"谐音|读成|听成|念成|这[个两]字",r"双关|断句|读音","听成另一层意思，直接接动作"),
+)
+
+
+def move(text, technique=None):
+    import re
+    if technique is not None and (not technique or re.search(
+            "检查或调整|操作步骤|排查故障|分编制|截取项目名|特定谐音", technique)):
+        return ""
+    for cue, match, hint in ROUTES:
+        if re.search(cue, text):
+            return hint if technique is None or re.search(match, technique) else ""
+    return ""
+
+
+def setup_only(text):
+    import re
+    return bool(re.fullmatch(r"(?:你|给我|跟我|就|用|说|告诉我|最|的|话|请|点|直接|直白|直说|简单|别绕弯子?|不绕弯子?|别跟我扯|别废话|[，。！,!\s])+", text) and re.search("直白|别绕|不绕|直说|别废话",text))
+
+
+def omit_transcript(prompt, text):
+    """Drop only a known GCP history block for a standalone preamble or vocative."""
+    start = "=== 历史消息上下文 ==="
+    end = "=== 以上全部是历史消息，你已经处理过了，不要重复回答 ==="
+    if not prompt or prompt.count(start) != 1 or prompt.count(end) != 1:
+        return prompt
+    before, _, rest = prompt.partition(start)
+    history, _, current = rest.partition(end)
+    if len(history) < 2000 or text not in current[:600]:
+        return prompt
+    return before + end + current
+
+
+def standalone_subject(text):
+    """Only explicit subjects, never a pronoun or a continuation."""
+    import re
+    found = re.fullmatch(r"([\u4e00-\u9fffA-Za-z·]{2,16})(?:是谁|是哪位|怎么证明|如何证明)[呢啊呀吗？?。]*", text)
+    if found and not re.search(r"这|那|他|她|它|你|我|上面|刚才|前面|刚刚|说的|哪个|所以|然后|到底", found[1]):
+        return found[1]
+    return ""
+
+
+def standalone_prompt(prompt, text):
+    subject = standalone_subject(text)
+    if not subject or not prompt:
+        return prompt
+    # If the exact subject occurs in history keep its context, including corrections.
+    history, marker, _ = prompt.partition("=== 以上全部是历史消息，你已经处理过了，不要重复回答 ===")
+    if not marker or subject in history:
+        return prompt
+    return omit_transcript(prompt, text)

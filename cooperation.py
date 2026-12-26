@@ -210,27 +210,29 @@ class Cooperation:
         if not identity:
             return
         g, me, sender = identity
-        self.sent.pop(g, None)
         result = event.get_result()
         chain = getattr(result, "chain", None)
         answer = clean(text_of(chain))
-        if len(answer) < 4:
+        if len(answer) < 2:
             return
         if any(isinstance(c, At) and str(c.qq) != sender for c in chain):
             return
         incoming = getattr(event.message_obj, "message", [])
         prev = clean(text_of(incoming))
         mid = str(getattr(event.message_obj, "message_id", "") or "")
-        if not mid or not prev or self.previous.get(g) != mid:
+        if not mid or not prev:
             return
         if any(isinstance(c, Reply) and str(c.id) != mid for c in chain):
             return
         if any(isinstance(c, At) and str(c.qq) != me for c in incoming):
             return
         key = digest(g + "/" + me + "/turn/" + mid + "/" + answer)
-        self.sent[g] = (now, sender, prev, answer, key)
+        # Late replies may be linked by an explicit quote only.
+        if self.previous.get(g) == mid:
+            self.sent[g] = (now, sender, prev, answer, key)
         pool = self.links.setdefault(g, deque(maxlen=128))
         pool.append((now, digest(answer), key))
+        return (now, sender, prev, answer, key)
 
     def incoming(self, event, clean, empty, reject, now, visual=""):
         g = str(event.get_group_id() or "")
@@ -278,7 +280,7 @@ class Cooperation:
             if not 0 <= now - stamp <= 3600:
                 return
             answer = clean(text_of(parent.chain))
-            if len(answer) < 4:
+            if len(answer) < 2:
                 return
             key = digest(f"{g}/{me}/{parent.id}")
             known = [
