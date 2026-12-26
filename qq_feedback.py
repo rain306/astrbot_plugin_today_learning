@@ -134,6 +134,8 @@ class GroupFeedback:
         )
 
     def start(self):
+        if not self.task:
+            self.coach.restore_queue()
         if self.enabled() and not self.task:
             logger.info("群聊反馈采用实时事件，群例句入库=%s", self.coop.examples())
             self.task = asyncio.create_task(self.loop())

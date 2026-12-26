@@ -60,6 +60,38 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("失败",self.c.overview()["items"][0]["status"])
         self.assertFalse(self.c.guidance("a"))
 
+    async def test_retry_and_reload(self):
+        self.cfg.update(coach_persist=True, coach_retry_minutes=12)
+        c = Coach(self.f)
+        c.accept("a", self.items)
+        c.ask = AsyncMock(side_effect=TimeoutError)
+        await c.tick()
+        restored = Coach(self.f)
+        restored.restore_queue()
+        restored.ask = self.c.ask
+        self.assertEqual(len(restored.pending["digesta"]), 4)
+        self.assertFalse(restored.pending.get("digestb"))
+        await restored.tick()
+        restored.ask.assert_not_awaited()
+        restored.rows["digesta"]["at"] -= 721
+        await restored.tick()
+        restored.ask.assert_awaited_once()
+        self.assertFalse(json.loads(restored.queue_file.read_text())["digesta"])
+        self.assertGreater(restored.due(restored.rows["digesta"]), time.time()+86000)
+
+    async def test_expired_and_opt_out(self):
+        self.cfg["coach_persist"] = True
+        c = Coach(self.f)
+        c.accept("a", {"old": (self.items["0"][0], time.time()-8*86400)})
+        c.restore_queue()
+        self.assertFalse(c.pending.get("digesta"))
+        c.accept("a", self.items)
+        self.cfg["coach_persist"] = False
+        fresh = Coach(self.f)
+        fresh.restore_queue()
+        self.assertFalse(fresh.pending)
+        self.assertEqual(json.loads(c.queue_file.read_text()), {})
+
     def test_constrained_votes_and_privacy(self):
         self.assertFalse(verdict('{"votes":[{"id":1,"rule":"short"}]}',2))
         for raw in ['{"votes":[{"id":1,"rule":"arbitrary"}]}',

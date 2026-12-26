@@ -338,8 +338,8 @@ class TodayLearning(Star):
             brief = private_feedback and self.config.get("qq_brief_mode", True)
             factual = brief and bool(re.search(r"是谁|是谁呀|哪位|怎么证明|求证|证明一下|如何证明|怎么推导", text))
             if factual:
-                request.system_prompt = (request.system_prompt or "") + "\n本轮只答可确认的事实。不认识就说不认识，不等于没有这个人。禁止拼接历史猜人名、猜影射。未解决的问题一句话说清现状就停，别编步骤或跑题。"
-                from .voice_examples import standalone_prompt
+                request.system_prompt = (request.system_prompt or "") + "\n本轮只答可确认的事实。不认识就说不认识，不等于没有这个人。禁止拼接历史猜人名、猜影射。若仍是公开未解问题，只说尚无公认证明，不补猜想或评价。"
+                from .voice_examples import standalone_prompt, standalone_subject
                 from astrbot.api.message_components import Reply
                 if not any(isinstance(c, Reply) for c in event.message_obj.message):
                     request.prompt = standalone_prompt(getattr(request,"prompt",""), text)
@@ -347,6 +347,8 @@ class TodayLearning(Star):
                 conversational = False
                 can_style = False
                 guide = advice = ""
+                if self.config.get("qq_one_beat", True) and standalone_subject(text):
+                    attach(self.config["qq_unknown_prompt"][:240])
             named = False
             if conversational and brief:
                 from .voice_examples import focus, setup_only
@@ -359,6 +361,10 @@ class TodayLearning(Star):
                     request.prompt = omit_transcript(getattr(request, "prompt", ""), text)
                 if focus_hint:
                     turn = ""
+            if conversational and brief and not quoted:
+                from .voice_examples import recent_history
+                limit = max(0, int(self.config.get("qq_recent_chars", 1400)))
+                request.prompt = recent_history(getattr(request, "prompt", ""), text, limit)
             if brief:
                 from .voice_examples import GUIDE
                 for field in ("接梗思路", "引文"):
@@ -449,13 +455,17 @@ class TodayLearning(Star):
                 from .voice_examples import CHAT
                 request.system_prompt = (request.system_prompt or "") + "\n" + (self.config.get("qq_brief_hint") or CHAT)[:360]
                 if suggestion:
-                    request.system_prompt += "\n可借用的思路，接不上就略过：" + suggestion[0] + "。别复述提示。"
+                    request.system_prompt += "\n这句可以这样回：" + suggestion[0] + "。不合适就跳过。"
                 elif focus_hint:
                     request.system_prompt += "\n" + focus_hint
                 elif not turn:
                     request.system_prompt += "\n别顺带回答旧话题。"
                 event.set_extra("_today_chat_brief", True)
                 self.weights.count("brief")
+                if self.config.get("qq_one_beat", True) and not quoted and len(text) <= 35 and not re.search(
+                    r"怎么做|详细|解释|为什么|分析|列出|写一|帮我|具体|总结|推导|步骤|教程|原因|怎么办|怎么用", text
+                ):
+                    attach(self.config["qq_one_beat_prompt"][:240])
         except IntegrationError:
             return
         except Exception as error:

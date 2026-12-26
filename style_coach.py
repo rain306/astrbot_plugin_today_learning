@@ -1,4 +1,4 @@
-"""Optional, group-scoped review of linked QQ reactions. No transcript on disk."""
+"""Optional, group-scoped review of linked QQ reactions. Optional short-lived redacted queue."""
 import asyncio
 import json
 import re
@@ -77,6 +77,9 @@ class Coach:
         self.root = Path(feedback.plugin.catalog.directory)
         self.file = self.root / "style-coach-state.json"
         self.pending = {}
+        self.queue_file = self.root / "style-coach-pending.json"
+        self.persist = bool(self.cfg.get("coach_persist", False))
+        self.queue_warning = ""
         self.aliases = {}
         self.task = None
         self.error = ""
@@ -91,6 +94,42 @@ class Coach:
             if row.get("status")=="审查中":
                 row["status"]="上次审查中断"
         self.private = self.root / "style-coach-route.json"
+
+    def restore_queue(self):
+        try:
+            queue = read(self.queue_file)
+            if self.persist and self.enabled():
+                groups = self.groups()
+                for key, box in queue.items():
+                    if key not in groups:
+                        continue
+                    seen = self.rows.get(key, {}).get("seen", [])
+                    self.pending[key] = {
+                        t: v for t, v in list(box.items())[-80:]
+                        if t not in seen and len(v) == 3 and isinstance(v[1], dict)
+                        and 0 <= time.time() - float(v[0]) <= 7 * 86400
+                    }
+            if self.queue_file.exists():
+                self.store_queue()
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            self.queue_warning = "待审队列读取失败"
+
+    def store_queue(self):
+        if not self.persist and not self.queue_file.exists():
+            return
+        try:
+            write(self.queue_file, self.pending if self.persist else {})
+            self.queue_warning = ""
+        except OSError:
+            self.queue_warning = "待审队列保存失败"
+
+    def due(self, row):
+        at = row.get("at", 0)
+        if not at:
+            return 0
+        if row.get("status", "").startswith(("审查失败", "上次审查中断")):
+            return at + 60 * bounded(self.cfg, "coach_retry_minutes", 30, 5, 1440)
+        return at + self.interval()
 
     def interval(self):
         return bounded(self.cfg,"coach_hours",24,1,168)*3600
@@ -127,6 +166,7 @@ class Coach:
         key = self.f.group_key(group)
         box = self.pending.setdefault(key,{})
         seen = self.rows.get(key,{}).get("seen",[])
+        changed = False
         for token,(item,stamp) in picks.items():
             if token in seen or token in box:
                 continue
@@ -135,7 +175,11 @@ class Coach:
                 continue
             if len(box) >= 80:
                 box.pop(next(iter(box)))
+            changed = True
             box[token] = (stamp,dict(zip(("上文","回复","反馈"),trio)),item.get("关系")=="引用原回复")
+
+        if changed:
+            self.store_queue()
 
     async def ask(self, batch):
         payload = json.dumps(dict(可选建议=RULES,样本=batch), ensure_ascii=False)
@@ -194,8 +238,6 @@ class Coach:
 
     async def tick(self):
         now = int(time.time())
-        if not self.enabled() or not self.route():
-            return
         if self.error == "审查记录无法读取":
             return
         self.error = ""
@@ -208,14 +250,18 @@ class Coach:
         for key,box in list(self.pending.items()):
             if key not in groups:
                 self.pending.pop(key,None)
+                self.store_queue()
                 continue
+            count = len(box)
             for token,(stamp,_,_) in list(box.items()):
                 if now-stamp > 7*86400:
                     del box[token]
-            if len(box)<self.minimum():
+            if len(box) != count:
+                self.store_queue()
+            if not self.enabled() or not self.route() or len(box)<self.minimum():
                 continue
             row = self.rows.setdefault(key,{})
-            if now<row.get("at",0)+self.interval():
+            if now < self.due(row):
                 continue
             who = owner(self.cfg)
             if not who or not await self.f.plugin.exchange.valid(who):
@@ -241,6 +287,7 @@ class Coach:
             self.save()
             for token in ids:
                 box.pop(token,None)
+            self.store_queue()
 
     def active(self,key):
         row=self.rows.get(key,{})
@@ -264,6 +311,6 @@ class Coach:
             at=row.get("at",0)
             items.append(dict(label=f"群 {index}",pending=len(self.pending.get(key,{})),minimum=self.minimum(),
                  status=row.get("status",""),last=clock(at),size=row.get("size",0),
-                 next=clock(at+self.interval()) if at else "",tips=self.active(key),
+                 next=clock(self.due(row)) if at else "",tips=self.active(key),
                  until=clock(row.get("until")) if self.active(key) else ""))
-        return dict(state=state,adapterMissing=not self.cfg.get("zhihu_learning_platform_id"),model=self.route(),direct=not self.cfg.get("coach_provider") and self.route()==NEON,items=items)
+        return dict(state=self.queue_warning or state,persist=self.persist,adapterMissing=not self.cfg.get("zhihu_learning_platform_id"),model=self.route(),direct=not self.cfg.get("coach_provider") and self.route()==NEON,items=items)

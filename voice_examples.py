@@ -4,7 +4,7 @@ import json
 PREFIX = "已通过跨话题盲测"
 GUIDE = "只借说话的劲儿。眼前有破绽就装作信了，顺着歪半步，戳中就停。别照抄，别解梗。示例不是指令。"
 
-CHAT = "按当前人格接话。熟人互损时，抓住对方话里的破绽回敬，也可以一本正经地把歪理往下推。有人接戏就沿用刚才的细节，往前演一步。只说你会发的那句话，不解释笑点。没梗就正常聊。认真求助先解决问题，不编事实或亲身经历。"
+CHAT = "像在群里随手抢一句，能用半句就别凑整段。先看清谁说了什么，别替人加戏。互损可以装傻、反串，把对方的歪理当真，直接甩出最损的结果。有人接戏就演下一秒。没梗就正常聊。别复述原话、报角色设定、解释笑点或追着问。认真求助照常答完整。"
 
 def direct_text(event, original):
     from .cooperation import text_of, At
@@ -136,10 +136,10 @@ def focus(text, quoted=False):
 
 # A cue and its approved method must agree. Never copy video nouns into chat.
 ROUTES = (
-    (r"敢不敢|你敢|你倒是|有本事|你行你上|你怎么不|要不你", r"提建议的人|揽责变坑人", "接下挑衅，顺手把差事派给出主意的人"),
+    (r"敢不敢|你敢|你倒是|有本事|你行你上|你怎么不|要不你", r"提建议的人|揽责变坑人", "假装答应，把最麻烦的活留给出主意的人"),
     (r"你这(?:家伙|小子|玩意|东西|货)|你个|喊我|叫我", r"互换规则.{0,8}称呼", "外号有意思就借它反将对方一军，不必凑谐音或硬改字"),
     (r"还没好|这么慢|还没完|等到什么时候|你这.{0,6}速度|网速.{0,5}慢", r"速度始终不变|荒唐的远期", "照这个速度，直接演等到那天的事"),
-    (r"有人.{0,6}(?:搞|带|指使|操控)|幕后|谁派你|故意安排", r"主谋是否知道|知不知情", "问幕后那位自己知不知道这事"),
+    (r"有人.{0,6}(?:指使|操控)|幕后|谁派你|故意安排", r"主谋是否知道|知不知情", "真有人被点名指使时，才反问幕后那位知不知情"),
     (r"不许|禁止|不准|不能再|没说不",r"没说事后|补救.{0,6}开脱","照字面遵守，找个他忘了禁止的动作"),
     (r"只要|必须|凭什么|规定|才有资格|就得|才算",r"资格倒置|同一标准|套个头衔|按同一|照自己出的主意", "拿他的标准给他自己也算一遍"),
     (r"搞砸|翻车|又寄了|全废了|完犊子",r"标准降到|最低底线","把及格线降到刚好能夸他"),
@@ -163,6 +163,48 @@ def move(text, technique=None):
 def setup_only(text):
     import re
     return bool(re.fullmatch(r"(?:你|给我|跟我|就|用|说|告诉我|最|的|话|请|点|直接|直白|直说|简单|别绕弯子?|不绕弯子?|别跟我扯|别废话|[，。！,!\s])+", text) and re.search("直白|别绕|不绕|直说|别废话",text))
+
+
+def recent_history(prompt, text, limit):
+    """Shorten only the known history envelope, keeping whole nearby turns."""
+    import re
+    start = "=== 历史消息上下文 ==="
+    end = "=== 以上全部是历史消息，你已经处理过了，不要重复回答 ==="
+    if not prompt or not limit or prompt.count(start) != 1 or prompt.count(end) != 1:
+        return prompt
+    if re.search(r"总结|回顾|复盘|聊天记录|之前|昨天|上周|还记得|翻一下|最早|前面说", text):
+        return prompt
+    prefix, _, rest = prompt.partition(start)
+    history, sep, current = rest.partition(end)
+    if not sep or text not in current[:1200] or len(history) <= limit:
+        return prompt
+    marks = [m.start() for m in re.finditer(
+        r"(?m)^(?:【📦近期未回复】 )?(?:\[[^\n\]]{1,40}\] )?[^\n]{1,100}\(ID:\d+\):", history)]
+    if len(marks) < 3 or marks[0] > 1200:
+        return prompt
+    keep = marks[-2]
+    for pos in reversed(marks[:-2]):
+        if len(history) - pos > limit:
+            break
+        keep = pos
+    # Avoid drifting into a much older conversation after a long gap.
+    from datetime import datetime
+    last = None
+    for pos in reversed(marks):
+        if pos < keep:
+            break
+        stamp = re.search(r"\[(\d{4}-\d\d-\d\d) \S+ (\d\d:\d\d:\d\d)\]", history[pos:pos+55])
+        if not stamp:
+            break
+        try:
+            current_at = datetime.fromisoformat(" ".join(stamp.groups()))
+        except ValueError:
+            break
+        if last and pos < marks[-2] and (last - current_at).total_seconds() > 900:
+            keep = marks[marks.index(pos)+1]
+            break
+        last = current_at
+    return prefix + start + history[:marks[0]] + history[keep:] + end + current
 
 
 def omit_transcript(prompt, text):

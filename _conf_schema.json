@@ -1502,6 +1502,20 @@
         "_special": "select_provider",
         "hint": "推荐 Gemini 4 Neon"
       },
+      "coach_persist": {
+        "type": "bool",
+        "default": false,
+        "description": "重载后继续审查待处理反馈",
+        "hint": "在插件数据目录保存过滤后的上文、回复与反馈，可能含个人信息。每群最多 80 条，最长 7 天。关闭并重载后清空本地待审缓存。"
+      },
+      "coach_retry_minutes": {
+        "type": "int",
+        "default": 30,
+        "min": 5,
+        "max": 1440,
+        "description": "审查失败后等待（分钟）",
+        "hint": "失败或中断后单独计时，成功后仍按每群审查间隔执行。重试可能产生模型费用。"
+      },
       "coach_hours": {
         "type": "int",
         "description": "每群审查间隔（小时）",
@@ -1649,10 +1663,36 @@
         "description": "群聊使用精简的接话提示",
         "hint": "保留人格、语料和反馈。群聊不再重复加载长篇手法说明，学习和其他平台仍沿用原提示。"
       },
+      "qq_one_beat_prompt": {
+        "type": "text",
+        "default": "",
+        "description": "短消息接话提示",
+        "placeholder": "本轮只发一条短消息，像弹幕。只留一个落点，多想的下一句留给对方。"
+      },
+      "qq_unknown_prompt": {
+        "type": "text",
+        "default": "",
+        "description": "未知人物与未解问题提示",
+        "placeholder": "先确认问题能否回答。不认识或确实尚未解决时，一句直答就结束，不用主动追问。"
+      },
+      "qq_one_beat": {
+        "type": "bool",
+        "default": true,
+        "description": "短消息优先一句接住",
+        "hint": "闲聊只保留一个笑点，陌生人名或未解问题避免猜测。只提示模型，不截断生成内容。"
+      },
+      "qq_recent_chars": {
+        "type": "int",
+        "default": 1400,
+        "min": 0,
+        "max": 30000,
+        "description": "闲聊保留的近期历史字符数",
+        "hint": "仅精简接话时处理 Group Chat Plus 的历史区。至少保留最近两条完整消息，引用、回顾和无法识别的格式不裁剪。0 关闭这项优化。"
+      },
       "qq_brief_hint": {
         "type": "text",
         "default": "",
-        "placeholder": "按当前人格接话。熟人互损时，抓住对方话里的破绽回敬，也可以一本正经地把歪理往下推。有人接戏就沿用刚才的细节，往前演一步。只说你会发的那句话，不解释笑点。没梗就正常聊。认真求助先解决问题，不编事实或亲身经历。",
+        "placeholder": "像在群里随手抢一句，能用半句就别凑整段。先看清谁说了什么，别替人加戏。互损可以装傻、反串，把对方的歪理当真，直接甩出最损的结果。有人接戏就演下一秒。没梗就正常聊。别复述原话、报角色设定、解释笑点或追着问。认真求助照常答完整。",
         "description": "群聊短句提示",
         "hint": "开启精简接话后生效。留空跟随内置提示，自定义内容优先，最多使用前 360 个字符。"
       }

@@ -602,8 +602,9 @@ function healthPanel(){
  if(learn&&data.coach){
   const c=data.coach
   panel.append(tools(el('strong',zh('定期风格审查','Style review')),s(c.state+(c.model?' · '+c.model:'')),button(zh('设置','Settings'),()=>go('settings','coach'),'mini')))
+  if(get('coach_enabled'))panel.append(s(c.persist?zh('待审反馈可在重载后恢复','Pending feedback survives reloads'):zh('待审反馈仅存内存','Pending feedback in memory only')))
   if(get('coach_enabled'))for(const row of c.items){
-   panel.append(p(row.label+' · '+row.pending+'/'+row.minimum+' 条反馈'+(row.last?' · '+row.last+' '+row.status+'（'+row.size+' 条） · 最早下轮 '+row.next:'')))
+   panel.append(p(row.label+' · '+row.pending+'/'+row.minimum+' 条反馈'+(row.last?' · '+row.last+' '+row.status+'（'+row.size+' 条） · 最早再审 '+row.next:'')))
    if(row.tips.length)panel.append(s(row.tips.join(' ')+' · 有效至 '+row.until))
   }
  }
@@ -818,6 +819,7 @@ function settings(n){
   if(group==='coach'&&get('coach_enabled')&&!effective('coach_provider'))list.append(p(zh('请先选择审查模型，未配置时不会运行。','Select a review model to start.')))
   if(config.fields.some(f=>f.group===group&&f.key==='qq_brief_hint')){
    list.append(s(get('qq_brief_mode')?zh('精简接话已开启。群聊可以接着上句演，也可以跳过不合适的梗。','Brief replies enabled. A joke is optional.'):zh('精简接话已关闭，群聊短句提示暂不生效。','Brief replies disabled. The short reply prompt is inactive.')))
+   if(get('qq_brief_mode'))list.append(s(get('qq_recent_chars')?zh('近期历史约 '+get('qq_recent_chars')+' 字，至少两条完整消息','Recent history target: '+get('qq_recent_chars')):zh('近期历史裁剪已关闭','History trimming off')))
    list.append(button(prompts?zh('精简接话设置','Brief reply settings'):zh('编辑群聊提示词','Edit chat prompts'),()=>go(prompts?'settings':'prompts',group),'mini'))
   }
   if(group==='discovery'){
