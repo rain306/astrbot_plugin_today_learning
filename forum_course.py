@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from astrbot.api import logger
 
+from .queue_io import finish_io
 from .tieba import _forum_name, _public_read, sdk_images
 from .zhihu_learning import _quoted_text
 
@@ -123,7 +124,7 @@ async def collect(p):
 
     cfg = p.config
     root = p.zhihu_archive.tieba_inbox
-    root.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
     hist = root.parent / "native-rotation.json"
     while True:
         try:
@@ -143,8 +144,8 @@ async def collect(p):
                     if x.strip()
                 )
             )[:20]
-            state = load(hist)
             slot = now.strftime("%H:%M")
+            state = await asyncio.to_thread(load, hist) if boards and slot in schedule else {}
             if (
                 boards
                 and slot in schedule
@@ -152,16 +153,16 @@ async def collect(p):
                 and p.zhihu_archive._daily_learning_limit("tieba")
                 and p.zhihu_archive._learning_channels()
                 and p.zhihu_archive.public_targets()
-                and len(list(root.glob("*.json"))) < 64
+                and await asyncio.to_thread(lambda: len(list(root.glob("*.json"))) < 64)
             ):
                 board = boards[int(state.get("cursor", 0)) % len(boards)]
                 state.update(
                     last=day + slot,
                     cursor=(int(state.get("cursor", 0)) + 1) % len(boards),
                 )
-                dump(hist, state)
+                await finish_io(dump, hist, state)
                 seen = set(state.get("seen", [])) | set(
-                    load(p.zhihu_archive.learning_path)
+                    await asyncio.to_thread(load, p.zhihu_archive.learning_path)
                 )
                 best = await pick(board, cfg, seen)
                 if best:
@@ -171,10 +172,10 @@ async def collect(p):
                     visual = await observe(p, "tieba", key, doc.pop("images", []))
                     if visual:
                         doc["visual"] = anonymize(visual)
-                    if not (root / (key + ".json")).exists():
-                        dump(root / (key + ".json"), doc)
+                    if not await asyncio.to_thread((root / (key + ".json")).exists):
+                        await finish_io(dump, root / (key + ".json"), doc)
                     state["seen"] = (state.get("seen", []) + [key])[-3000:]
-                    dump(hist, state)
+                    await finish_io(dump, hist, state)
                 logger.info("贴吧采样 %s 进入筛选 %s", board, bool(best))
         except Exception as exc:
             logger.warning("公开对话采样暂不可用 (%s)", type(exc).__name__)

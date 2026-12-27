@@ -23,6 +23,7 @@ from .integrations import (
     validate_external_style,
 )
 from .public_voice import personality, publish, save_public_note, scope
+from .queue_io import commit_inbox, finish_io, intake, read_pending
 from .tieba_learning import DEFAULT_FORUMS, read_inbox
 from .zhihu_learning import blind_style_test, distill_style, screen_style, source_sample
 
@@ -256,6 +257,7 @@ class ZhihuArchive:
         self.task: asyncio.Task | None = None
         self.signal = asyncio.Event()
         self.reviewing = False
+        self._idle_stamp = None
 
     def start(self):
         if self.task is None or self.task.done():
@@ -285,7 +287,7 @@ class ZhihuArchive:
     async def poll_once(self):
         config = self.plugin.config
         current = time.time()
-        previous = self._read(self.status_path)
+        previous = await asyncio.to_thread(self._read, self.status_path)
         before = {**previous, "status": "disabled"}
         configured_topics = config.get("zhihu_topics")
         normalized = (
@@ -317,8 +319,8 @@ class ZhihuArchive:
                     from .access import credential
 
                     try:
-                        secret = credential(
-                            config, "zhihu", self.plugin.catalog.directory
+                        secret = await asyncio.to_thread(
+                            credential, config, "zhihu", self.plugin.catalog.directory
                         )
                     except (ValueError, OSError):
                         raise ZhihuError("unreadable_credentials") from None
@@ -355,10 +357,10 @@ class ZhihuArchive:
                         "unreadable_credentials",
                         "invalid_credentials",
                     }:
-                        self._write(self.status_path, {**previous, "status": "waiting"})
+                        await finish_io(self._write, self.status_path, {**previous, "status": "waiting"})
                     return
         if before != previous:
-            self._write(self.status_path, before)
+            await finish_io(self._write, self.status_path, before)
 
     async def _scan(
         self, secret, topics, kb_id, current, interval, previous, topic_signature
@@ -368,7 +370,7 @@ class ZhihuArchive:
         query_limit = _setting(config.get("zhihu_queries_per_scan"), 4, 1, MAX_TOPICS)
         sequence = previous.get("scan_number", 0)
         recent = bool(sequence % 2)
-        seen = self._read(self.seen_path)
+        seen = await asyncio.to_thread(self._read, self.seen_path)
         topic_count = len(topics)
         offset = 0
         if previous.get("topic_signature") == topic_signature:
@@ -396,7 +398,7 @@ class ZhihuArchive:
             "learning_queued": 0,
             "sources": [],
         }
-        self._write(self.status_path, status)
+        await finish_io(self._write, self.status_path, status)
         candidates = []
         timeout = aiohttp.ClientTimeout(total=15)
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
@@ -421,7 +423,7 @@ class ZhihuArchive:
                     else:
                         topic_results.append(document)
                 candidates.append(topic_results)
-                self._write(self.status_path, status)
+                await finish_io(self._write, self.status_path, status)
 
         for rank in range(RESULT_COUNT):
             for results in candidates:
@@ -446,7 +448,7 @@ class ZhihuArchive:
                         visual = await observe(
                             self.plugin, "zhihu", canonical, document.pictures
                         )
-                        status["learning_queued"] += self._queue_learning(
+                        status["learning_queued"] += await self._queue_learning(
                             document, canonical, visual
                         )
                     except (OSError, ValueError) as error:
@@ -454,7 +456,7 @@ class ZhihuArchive:
                             f"表达学习记录暂时无法保存 ({type(error).__name__})"
                         )
                 seen[key] = True
-                self._write(self.seen_path, seen)
+                await finish_io(self._write, self.seen_path, seen)
                 status["imported"] += 1
                 status["sources"].append(canonical)
                 if status["imported"] >= limit:
@@ -466,7 +468,7 @@ class ZhihuArchive:
                 "import_failed" if status["import_failed"] else "completed"
             )
         status["finished_at"] = _timestamp(time.time())
-        self._write(self.status_path, status)
+        await finish_io(self._write, self.status_path, status)
 
     def public_targets(self):
         name = scope(self.plugin.config)
@@ -486,7 +488,7 @@ class ZhihuArchive:
             )
         )[:MAX_LEARNING_GROUPS]
 
-    def _queue_learning(
+    async def _queue_learning(
         self, document: ShareDocument, canonical: str, visual=""
     ) -> bool:
         groups = self.public_targets()
@@ -499,6 +501,14 @@ class ZhihuArchive:
         source = source_sample(document)
         if source is None:
             return False
+        # The dashboard uses reviewing to defer concurrent retry writes.
+        self.reviewing = True
+        try:
+            return await finish_io(self._append_document, canonical, source, visual, groups)
+        finally:
+            self.reviewing = False
+
+    def _append_document(self, canonical, source, visual, groups):
         state = self._read(self.learning_path)
         if canonical in state or self._learning_capacity(state, "zhihu") <= 0:
             return False
@@ -539,7 +549,7 @@ class ZhihuArchive:
             if enabled
         )
 
-    def _queue_tieba_learning(self):
+    async def _queue_tieba_learning(self):
         groups = self.public_targets()
         if (
             "tieba" not in self.learning_platforms()
@@ -548,16 +558,25 @@ class ZhihuArchive:
             or not self._daily_learning_limit("tieba")
         ):
             return
-        state = self._read(self.learning_path)
-        capacity = self._learning_capacity(state, "tieba")
+        from .recall import remember_tieba
+
         forums = self.plugin.config.get("tieba_learning_forums", DEFAULT_FORUMS)
+        if not isinstance(forums, (list, tuple)):
+            return
+        started = time.monotonic()
+        rows = await finish_io(
+            intake, self.tieba_inbox, tuple(forums), read_inbox, remember_tieba
+        )
+        elapsed = time.monotonic() - started
+        if elapsed >= 2:
+            logger.warning("贴吧学习收件箱等待 %.2fs（含调度时间）", elapsed)
+        if not rows or groups != self.public_targets():
+            return
+        state = await asyncio.to_thread(self._read, self.learning_path)
+        capacity = self._learning_capacity(state, "tieba")
         retired = []
         added = 0
-        for path, url, source in read_inbox(self.tieba_inbox, forums):
-            if source is not None:
-                from .recall import remember_tieba
-
-                remember_tieba(self.tieba_inbox.parent, url, source)
+        for path, url, source in rows:
             if source is not None and url not in state:
                 if added >= min(capacity, MAX_LEARNING_PER_SCAN):
                     continue
@@ -568,10 +587,9 @@ class ZhihuArchive:
                 }
                 added += 1
             retired.append(path)
-        if added:
-            self._write(self.learning_path, state)
-        for path in retired:
-            path.unlink(missing_ok=True)
+        if retired:
+            await finish_io(commit_inbox, self._write, self.learning_path,
+                            state if added else None, retired)
 
     def _learning_channels(self):
         channels = []
@@ -596,7 +614,15 @@ class ZhihuArchive:
                 await self.plugin.course.finish()
             except Exception as e:
                 logger.warning("视频归档检查暂停 (%s)", type(e).__name__)
-        state = self._read(self.learning_path)
+        started = time.monotonic()
+        self._idle_stamp, state = await asyncio.to_thread(
+            read_pending, self.learning_path, self._read, self._idle_stamp
+        )
+        elapsed = time.monotonic() - started
+        if elapsed >= 2:
+            logger.warning("学习队列检查等待 %.2fs（含调度时间）", elapsed)
+        if state is None:
+            return
 
         current = time.time()
         today = datetime.fromtimestamp(current, LEARNING_TIMEZONE).date().isoformat()
@@ -1088,20 +1114,20 @@ class ZhihuArchive:
                 logger.warning(
                     f"知乎自动收录遇到配置或本地状态错误 ({type(error).__name__})"
                 )
+            self.reviewing = True
             try:
-                self._queue_tieba_learning()
-            except Exception as error:
-                logger.warning(f"贴吧表达素材读取暂未完成 ({type(error).__name__})")
-            try:
-                self.reviewing = True
+                try:
+                    await self._queue_tieba_learning()
+                except Exception as error:
+                    logger.warning(f"贴吧表达素材读取暂未完成 ({type(error).__name__})")
                 try:
                     await self._learn_pending()
-                finally:
-                    self.reviewing = False
-            except Exception as error:
-                logger.warning(
-                    f"今日多平台学习遇到配置或本地状态错误 ({type(error).__name__})"
-                )
+                except Exception as error:
+                    logger.warning(
+                        f"今日多平台学习遇到配置或本地状态错误 ({type(error).__name__})"
+                    )
+            finally:
+                self.reviewing = False
             try:
                 await asyncio.wait_for(
                     self.signal.wait(),

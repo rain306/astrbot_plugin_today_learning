@@ -84,7 +84,8 @@ async def reconcile(p):
     sid = scope(p.config)
     persona = owner(p.config)
     path = ledger(p)
-    rows = {i:r for i,r in load(path).items() if r["scope"] == sid and not r.get("removed")}
+    receipts = await asyncio.to_thread(load, path)
+    rows = {i:r for i,r in receipts.items() if r["scope"] == sid and not r.get("removed")}
     if not rows or not sid or standalone(p.context) or not p.config.get("use_self_learning", True):
         return
     if not await p.exchange.valid(persona):
