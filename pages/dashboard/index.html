@@ -829,6 +829,8 @@ function settings(n){
   if(config.fields.some(f=>f.group===group&&f.key==='qq_brief_hint')){
    list.append(s(get('qq_brief_mode')?zh('精简接话已开启。群聊可以接着上句演，也可以跳过不合适的梗。','Brief replies enabled. A joke is optional.'):zh('精简接话已关闭，群聊短句提示暂不生效。','Brief replies disabled. The short reply prompt is inactive.')))
    if(get('qq_brief_mode'))list.append(s(get('qq_recent_chars')?zh('近期历史约 '+get('qq_recent_chars')+' 字，至少两条完整消息','Recent history target: '+get('qq_recent_chars')):zh('近期历史裁剪已关闭','History trimming off')))
+   if(get('qq_brief_mode')&&get('qq_media_enabled'))list.append(s(zh('群聊附件按实际可读内容接话，配文和引用保留原上下文。','Media replies use available content and preserve captions and quotes.')))
+   if(get('qq_brief_mode')&&get('qq_gesture_enabled'))list.append(s(zh('戳一戳、单独 @ 和纯 QQ 表情使用短回复。回看时长 '+get('qq_gesture_seconds')+' 秒。','Short replies to pokes, mentions and QQ faces. Context window in seconds '+get('qq_gesture_seconds'))))
    if(get('qq_brief_mode')&&get('qq_tone_guard'))list.append(s(zh('正常回应已开启。问候、操作求助或喊停时，跳过接梗示例，保留知识和记忆。','Plain replies are on for greetings, practical help and requests to stop. Knowledge and memories remain available.')))
    if(get('qq_brief_mode')&&get('qq_tone_guard')&&get('qq_plain_skip_examples'))list.append(s(zh('正常回应时会核对并略过 Group Chat Plus 末尾的人格例句。原始示例不变。','Plain replies skip verified persona examples appended by Group Chat Plus. Original examples are preserved.')))
    if(get('qq_brief_mode')&&get('qq_memory_scope'))list.append(s(zh('多人闲聊会标注发言角色。保留原有记忆，提醒模型核对当事人。','Memory attribution guidance is on. Recalled text is preserved.')))

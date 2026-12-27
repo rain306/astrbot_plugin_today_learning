@@ -246,11 +246,41 @@ class TodayLearning(Star):
     async def observe_feedback_reply(self, event: AstrMessageEvent, *args):
         await self.feedback.observe(event, outgoing=True)
 
+    async def group_interaction_context(self, event, prompt):
+        """Optional pre-decision integration. Do not influence the reply lottery."""
+        from .interaction import project, signal
+
+        cfg = self.config
+        if (not cfg.get("gcp_context", True) or not cfg.get("qq_brief_mode", True)
+                or not cfg.get("enable_style_learning") or not event.get_group_id()):
+            return prompt
+        action = signal(event, cfg)
+        if not action or not self.feedback.coop.identity(event):
+            return prompt
+        await self._defaults()
+        persona = await selected(self.context, event)
+        if not persona or persona != owner(cfg) or cfg.get("feedback_injection") != "自研优先":
+            return prompt
+        result, recent = project(event, cfg, prompt, action)
+        logger.info("群聊非文字互动 phase=decision type=%s recent=%s prompt_chars=%d->%d",
+                    action.kind, recent, len(prompt), len(result))
+        return result
+
+    @filter.on_llm_request(priority=1)
+    async def remember_group_source(self, event: AstrMessageEvent, request):
+        # Group Chat Plus consumes its own marker at priority -1.
+        if event.get_extra("_group_chat_plus_request", False) and event.get_group_id():
+            event.set_extra("_today_group_source", request)
+
     @filter.on_llm_request(priority=-20)
     async def apply_external_style(self, event: AstrMessageEvent, request):
         # Every group reply belongs to the host. Annotate one model request at most once.
         extra = getattr(event, "get_extra", lambda k, v: v)
-        if extra("_group_chat_plus_request", False) and not self.config.get(
+        captured = extra("_today_group_source", None) is request
+        from_group_chat = captured or bool(extra("_group_chat_plus_request", False))
+        if captured:
+            event.set_extra("_today_group_source", None)
+        if from_group_chat and not self.config.get(
             "gcp_context", True
         ):
             return
@@ -281,12 +311,44 @@ class TodayLearning(Star):
                     request.extra_user_content_parts.append(reference)
 
             scores = None
+            action = None
             guide = ""
             text = event.get_message_str().strip()
             if private_feedback:
                 event.set_extra("_today_chat_brief", False)
                 from .voice_examples import direct_text
                 text = direct_text(event, text)
+            if (private_feedback and from_group_chat and self.config.get("qq_brief_mode", True)
+                    and self.config.get("enable_style_learning", True)):
+                from .interaction import project, signal
+                action = signal(event, self.config)
+                if action and not self.feedback.coop.defer(request):
+                    from .tone import mark_speakers, without_presets
+                    original = request.prompt
+                    shortened, recent = project(event, self.config, original, action)
+                    media = action.kind == "media"
+                    if not action.caption and not action.quoted and self.config.get("qq_plain_skip_examples", True):
+                        shortened = without_presets(shortened, getattr(self.context, "persona_manager", None), persona)
+                    if recent and self.config.get("qq_memory_scope", True):
+                        shortened = mark_speakers(shortened, event.get_sender_id(), event.get_self_id())
+                    request.prompt = shortened
+                    label = action.label
+                    if recent is False:
+                        label += "没有可接续的近期对话。"
+                    key = "qq_media_prompt" if media else "qq_gesture_prompt"
+                    attach(label + self.config.get(key, "")[:300])
+                    self.weights.count("gesture_" + action.kind)
+                    logger.info("群聊非文字互动 phase=reply type=%s caption=%s quoted=%s recent=%s prompt_chars=%d->%d",
+                                action.kind, bool(action.caption), action.quoted, recent, len(original), len(shortened))
+                    if not media:
+                        from .voice_examples import CHAT
+                        hint = self.config.get("qq_brief_hint") or CHAT
+                        request.system_prompt = (request.system_prompt or "") + "\n" + hint[:360]
+                        event.set_extra("_today_chat_brief", True)
+                    # Do not search for a placeholder or turn a quotation into the user's own words.
+                    if not action.caption:
+                        return
+                    text = action.caption
             if not text or text.startswith(("/", "!", "#")) or len(text) > 300:
                 return
             if private_feedback:
@@ -304,7 +366,7 @@ class TodayLearning(Star):
                 and self.config.get("qq_tone_guard", True)
                 and quiet_reason(text)
             )
-            allow_style = not quiet and not SERIOUS.search(text)
+            allow_style = not action and not quiet and not SERIOUS.search(text)
             local = await asyncio.to_thread(
                 retrieve,
                 self,
@@ -358,7 +420,7 @@ class TodayLearning(Star):
             focus_hint = ""
             import re
             brief = private_feedback and self.config.get("qq_brief_mode", True)
-            factual = brief and quiet != "care" and bool(re.search(r"是谁|是谁呀|哪位|怎么证明|求证|证明一下|如何证明|怎么推导", text))
+            factual = not action and brief and quiet != "care" and bool(re.search(r"是谁|是谁呀|哪位|怎么证明|求证|证明一下|如何证明|怎么推导", text))
             if factual:
                 request.system_prompt = (request.system_prompt or "") + "\n本轮只答可确认的事实。不认识就说不认识，不等于没有这个人。禁止拼接历史猜人名、猜影射。若仍是公开未解问题，只说尚无公认证明，不补猜想或评价。"
                 from .voice_examples import standalone_prompt, standalone_subject
@@ -372,7 +434,7 @@ class TodayLearning(Star):
                 if self.config.get("qq_one_beat", True) and standalone_subject(text):
                     attach(self.config["qq_unknown_prompt"][:240])
             named = False
-            if (brief and not defer and extra("_group_chat_plus_request", False)
+            if (brief and not defer and from_group_chat
                     and self.config.get("qq_memory_scope", True)
                     and has_group_memory(getattr(request, "prompt", ""))):
                 request.system_prompt = (request.system_prompt or "") + "\n" + self.config["qq_memory_prompt"][:280]
@@ -392,7 +454,7 @@ class TodayLearning(Star):
                 from .voice_examples import recent_history
                 limit = max(0, int(self.config.get("qq_recent_chars", 1400)))
                 request.prompt = recent_history(getattr(request, "prompt", ""), text, limit)
-            if (conversational and brief and not quoted and extra("_group_chat_plus_request", False)
+            if (conversational and brief and not quoted and from_group_chat
                     and self.config.get("qq_memory_scope", True)):
                 from .tone import mark_speakers
                 original = getattr(request, "prompt", "")
@@ -400,7 +462,7 @@ class TodayLearning(Star):
                 if original != labeled:
                     request.prompt = labeled
                     self.weights.count("speaker_mark")
-            if named and extra("_group_chat_plus_request", False) and self.config.get("qq_memory_scope", True):
+            if named and from_group_chat and self.config.get("qq_memory_scope", True):
                 from .tone import focus_address
                 original = getattr(request, "prompt", "")
                 label = getattr(event, "get_sender_name", lambda: "")()
@@ -477,7 +539,7 @@ class TodayLearning(Star):
                 )
             if not can_style:
                 if quiet and not defer and not factual:
-                    if extra("_group_chat_plus_request", False) and self.config.get("qq_plain_skip_examples", True):
+                    if from_group_chat and self.config.get("qq_plain_skip_examples", True):
                         from .tone import without_presets
                         original = getattr(request, "prompt", "")
                         current = without_presets(original, getattr(self.context, "persona_manager", None), persona)
