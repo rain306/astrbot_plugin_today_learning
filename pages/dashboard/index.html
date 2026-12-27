@@ -619,6 +619,15 @@ function home(n){
  art.append(tools(...shortcuts.map(([k,g],i)=>button(k,()=>go('settings',g),(learn?data.rows[i]?.[3]:get(['read_enabled','top_level_enabled','topic_enabled','sign_enabled'][i]))?'on':''))))
  n.append(art,healthPanel(),add(el('div',null,'stats'),...data.metrics.map(([name,v])=>box(s(name),el('b',v,'mono')))))
  if(data.metrics.some(([name])=>name.includes('贴吧提供例句')))n.append(s(zh('在语料记录中搜索今日贴吧的手法编号，可查看对应例句。提供候选不代表模型选用。','Search by example ID in the library. An offer does not imply use.')))
+ if(learn && data.voice_examples?.length){
+  const pool=data.voice_examples, detail=el('div')
+  let i=0
+  function show(){
+   detail.replaceChildren(...pool[i].map(([q,r])=>line(q,r)))
+  }
+  show()
+  n.append(box(h(zh('视频接话参考','Video dialogue examples')),s(zh('公开学习样例，非群聊实录。携带参考不代表采纳。','Public examples only. A reference does not imply adoption.')),detail,button(zh('换一组','Next'),()=>{i=(i+1)%pool.length;show()})))
+ }
  if(data.spend?.items?.length){
   const items=data.spend.items
   n.prepend(box(line(zh('运行告警','Alerts')+' · '+items.length,items[0].title+' · '+items[0].body),button(zh('查看告警','View'),()=>go('spendingAlerts'),'warn')))
@@ -820,6 +829,9 @@ function settings(n){
   if(config.fields.some(f=>f.group===group&&f.key==='qq_brief_hint')){
    list.append(s(get('qq_brief_mode')?zh('精简接话已开启。群聊可以接着上句演，也可以跳过不合适的梗。','Brief replies enabled. A joke is optional.'):zh('精简接话已关闭，群聊短句提示暂不生效。','Brief replies disabled. The short reply prompt is inactive.')))
    if(get('qq_brief_mode'))list.append(s(get('qq_recent_chars')?zh('近期历史约 '+get('qq_recent_chars')+' 字，至少两条完整消息','Recent history target: '+get('qq_recent_chars')):zh('近期历史裁剪已关闭','History trimming off')))
+   if(get('qq_brief_mode')&&get('qq_tone_guard'))list.append(s(zh('正常回应已开启。问候、操作求助或喊停时，跳过接梗示例，保留知识和记忆。','Plain replies are on for greetings, practical help and requests to stop. Knowledge and memories remain available.')))
+   if(get('qq_brief_mode')&&get('qq_tone_guard')&&get('qq_plain_skip_examples'))list.append(s(zh('正常回应时会核对并略过 Group Chat Plus 末尾的人格例句。原始示例不变。','Plain replies skip verified persona examples appended by Group Chat Plus. Original examples are preserved.')))
+   if(get('qq_brief_mode')&&get('qq_memory_scope'))list.append(s(zh('多人闲聊会标注发言角色。保留原有记忆，提醒模型核对当事人。','Memory attribution guidance is on. Recalled text is preserved.')))
    list.append(button(prompts?zh('精简接话设置','Brief reply settings'):zh('编辑群聊提示词','Edit chat prompts'),()=>go(prompts?'settings':'prompts',group),'mini'))
   }
   if(group==='discovery'){
