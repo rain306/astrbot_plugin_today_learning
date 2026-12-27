@@ -8,9 +8,15 @@ from astrbot.api.message_components import At, Face, Plain, Poke, Reply
 
 START = "=== 历史消息上下文 ==="
 END = "=== 以上全部是历史消息，你已经处理过了，不要重复回答 ==="
+# Match the FIRST sender header only. A conversation copy can contain a
+# second timestamp and ID in its body, while its outer time is the merge time.
 STAMP = re.compile(
-    r"(?m)^(?:【📦近期未回复】 )?\[(\d{4}-\d\d-\d\d) \S+ (\d\d:\d\d:\d\d)\] [^\n]{1,100}?\(ID:(\d+)\):[ \t]"
+    r"(?m)^(?:【📦近期未回复】 )?\[(\d{4}-\d\d-\d\d) \S+ (\d\d:\d\d:\d\d)\] "
+    r"(?:(?!\(ID:)[^\r\n]){1,100}\(ID:([^()\s:]{1,100})\):[ \t]"
 )
+# Untimed assistant copies in the appended conversation have no reliable
+# relationship to the preceding platform turn. Do not append them to it.
+COPY_AI = re.compile(r"(?m)^【禁止重复-你的历史回复】AI\(ID:[^()\r\n]+\):[ \t]")
 KINDS = {
     "image": "图片",
     "record": "语音",
@@ -119,49 +125,99 @@ def signal(event, cfg):
     return None
 
 
-def window(prompt, timestamp, sender, seconds, limit, *, group=False):
-    """Shorten only a recognized history block. Never split a turn or cut the current batch."""
-    if (
-        not isinstance(prompt, str)
-        or prompt.count(START) != 1
-        or prompt.count(END) != 1
-        or limit <= 0
-        or seconds <= 0
-    ):
-        return prompt, None
+class Projection(NamedTuple):
+    text: str
+    recent: bool | None
+    reason: str
+    kept: int = 0
+    skipped: int = 0
+
+
+def _select(prompt, timestamp, sender, seconds, limit, group):
+    if limit <= 0 or seconds <= 0:
+        return Projection(prompt, None, "disabled")
+    if (not isinstance(prompt, str) or prompt.count(START) != 1 or prompt.count(END) != 1):
+        return Projection(prompt, None, "unrecognized_boundary")
     before, _, body = prompt.partition(START)
     history, marker, current = body.partition(END)
-    rows = list(STAMP.finditer(history))
-    if not marker or not current.strip() or not rows:
-        return prompt, None
+    if not marker or not current.strip():
+        return Projection(prompt, None, "missing_current")
     try:
         now = datetime.fromtimestamp(float(timestamp))
-        recent = ""
-        stop = len(history)
-        for m in reversed(rows[-4:]):
-            at = datetime.fromisoformat(m[1] + " " + m[2])
-            age = (now - at).total_seconds()
-            if age < 0:
-                return prompt, None
-            if age > seconds or len(history) - m.start() > limit:
-                break
-            if not group and m[3] != str(sender):
-                break
-            recent = history[m.start() : stop] + recent
-            stop = m.start()
     except (TypeError, OSError, OverflowError, ValueError):
-        return prompt, None
-    return before + START + "\n" + recent + "\n" + END + current, bool(recent)
+        return Projection(prompt, None, "missing_timestamp")
+
+    # GCP appends old conversation copies after the platform history. Treat
+    # their outer header as a boundary, never as a real sender or timestamp.
+    # Cached turns can still follow them when the queue is merged.
+    turns = []
+    skipped = 0
+    copied = False
+    rows = list(STAMP.finditer(history))
+    if not rows:
+        return Projection(prompt, None, "unknown_history")
+    for i, row in enumerate(rows):
+        if row[3].startswith("history_user_"):
+            copied = True
+        if row[0].startswith("【📦近期未回复】 "):
+            copied = False
+        if copied or not row[3].isdigit():
+            skipped += 1
+            continue
+        end = rows[i + 1].start() if i + 1 < len(rows) else len(history)
+        assistant = COPY_AI.search(history, row.end(), end)
+        turns.append((row, assistant.start() if assistant else end))
+
+    parts = []
+    remaining = limit
+    reason = "no_platform_turn"
+    for row, end in reversed(turns):
+        try:
+            age = (now - datetime.fromisoformat(row[1] + " " + row[2])).total_seconds()
+        except ValueError:
+            skipped += 1
+            continue
+        if age < 0:
+            # A concurrent insert cannot make earlier, valid turns disappear.
+            skipped += 1
+            reason = "after_event"
+            continue
+        if age > seconds:
+            reason = "expired"
+            break
+        if not group and row[3] != str(sender):
+            reason = "other_sender"
+            break
+        size = end - row.start()
+        if size > remaining:
+            reason = "char_limit"
+            break
+        parts.append(history[row.start():end])
+        remaining -= size
+        if len(parts) == 4:
+            break
+    selected = "".join(reversed(parts))
+    text = before + START + "\n" + selected + "\n" + END + current
+    return Projection(text, bool(parts), "kept" if parts else reason, len(parts), skipped)
 
 
-def project(event, cfg, prompt, action):
+def window(prompt, timestamp, sender, seconds, limit, *, group=False):
+    """Keep the original pair interface for other callers."""
+    return _select(prompt, timestamp, sender, seconds, limit, group)[:2]
+
+
+def project_details(event, cfg, prompt, action):
     if action.quoted or action.caption:
-        return prompt, None
-    return window(
+        return Projection(prompt, None, "quoted" if action.quoted else "caption")
+    return _select(
         prompt,
         getattr(event.message_obj, "timestamp", None),
         event.get_sender_id(),
         min(900, int(cfg.get("qq_gesture_seconds", 180))),
         min(1400, int(cfg.get("qq_recent_chars", 1400))),
-        group=action.kind == "media",
+        action.kind == "media",
     )
+
+
+def project(event, cfg, prompt, action):
+    return project_details(event, cfg, prompt, action)[:2]

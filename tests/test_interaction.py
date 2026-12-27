@@ -51,6 +51,9 @@ OLD = "[2024-06-01 周六 23:57:00] 甲(ID:3): old"
 LAST = "[2024-06-02 周日 10:00:01] 甲(ID:3): recent"
 OTHER = "[2024-06-02 周日 10:00:12] 乙(ID:8): nearby"
 PROMPT = envelope(OLD + "\n" + LAST)
+COPY = "[2024-06-02 周日 10:01:03] 群友(ID:history_user_2): " + OLD
+AI_COPY = "【禁止重复-你的历史回复】AI(ID:5): untimed"
+CACHED = "【📦近期未回复】 [2024-06-02 周日 10:00:55] 甲(ID:3): cached"
 
 
 class TestInteractions(unittest.IsolatedAsyncioTestCase):
@@ -107,12 +110,42 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
             PROMPT + ix.END,
             "nothing",
             envelope("unstamped"),
-            envelope(LAST.replace("10:00", "11:00")),
         ):
             self.assertEqual(ix.project(ev, {}, unknown, a), (unknown, None))
         self.assertEqual(
             ix.project(ev, {"qq_recent_chars": 0}, PROMPT, a), (PROMPT, None)
         )
+
+    def test_skip_later_inserts_without_losing_earlier_turns(self):
+        ev = event(Face(id=1))
+        action = ix.signal(ev, {})
+        later = "[2024-06-02 周日 10:01:03] 甲(ID:3): later"
+        for history, kept in [([later], 0), ([LAST, later], 1)]:
+            view = ix.project_details(ev, {}, envelope("\n".join(history)), action)
+            self.assertIs(view.recent, bool(kept))
+            self.assertEqual(view.kept, kept)
+            self.assertEqual(view.skipped, 1)
+            self.assertNotIn("later", view.text)
+            self.assertEqual(LAST in view.text, bool(kept))
+
+    def test_merged_history_uses_outer_identity_and_cached_turns(self):
+        for part in (Poke(id="5"), Image(file="sample"), Record(file="sample")):
+            ev = event(part)
+            action = ix.signal(ev, {})
+            for rows, expected in [
+                ([OLD, COPY, AI_COPY], []),
+                ([LAST, AI_COPY, COPY], [LAST]),
+                ([LAST, COPY, AI_COPY, CACHED], [LAST, CACHED]),
+                ([OTHER, COPY], [OTHER] if action.kind == "media" else []),
+            ]:
+                with self.subTest(kind=action.kind, rows=rows):
+                    prompt = envelope("\n".join(rows))
+                    view = ix.project_details(ev, {}, prompt, action)
+                    self.assertIs(view.recent, bool(expected))
+                    self.assertEqual(view.kept, len(expected))
+                    history = view.text.split(ix.START)[1].split(ix.END)[0]
+                    self.assertEqual(history.strip().splitlines(), expected)
+                    self.assertTrue(view.text.endswith("current\nquoted\nbatch"))
 
     def test_quote(self):
         e = event(Reply(id="2", chain=[Face(id=1)]), Plain("caption"))
@@ -121,10 +154,12 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ix.project(e, {}, PROMPT, a), (PROMPT, None))
 
     async def test_two_phases_and_dedupe(self):
+        prompt = envelope("\n".join([OLD, LAST, COPY, AI_COPY]))
         for key in (
             "gesture",
             "media",
             "photo_caption",
+            "quoted_media",
             "scope",
             "disabled",
             "defer",
@@ -144,6 +179,8 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
                 e = event(Image(file="private"))
             if key == "photo_caption":
                 e = event(Image(file="private"), Plain("这是谁"))
+            if key == "quoted_media":
+                e = event(Reply(id="2", chain=[Image(file="sample")]))
             coop = Mock()
             coop.matches_group.return_value = coop.identity.return_value = (
                 key != "scope"
@@ -160,7 +197,7 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
                 exchange=NS(query=AsyncMock(return_value={})),
             )
             req = NS(
-                prompt=PROMPT,
+                prompt=prompt,
                 system_prompt="persona",
                 extra_user_content_parts=[],
                 image_urls=["attachment"],
@@ -173,7 +210,7 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
                 patch.object(partners, "private_scope", return_value="local"),
             ):
                 decision = await main.TodayLearning.group_interaction_context(
-                    p, e, PROMPT
+                    p, e, prompt
                 )
                 await main.TodayLearning.remember_group_source(p, e, req)
                 e.set_extra("_group_chat_plus_request", None)
@@ -181,10 +218,16 @@ class TestInteractions(unittest.IsolatedAsyncioTestCase):
                     await main.TodayLearning.apply_external_style(p, e, req)
             self.assertEqual(req.image_urls, ["attachment"])
             self.assertEqual(decision, req.prompt)
-            self.assertEqual("old" not in req.prompt, key in ("gesture", "media"))
+            if key in ("gesture", "media"):
+                self.assertIn(LAST, decision)
+                self.assertNotIn("old", decision)
+                self.assertNotIn("untimed", decision)
+                self.assertNotIn("history_user_", decision)
+            else:
+                self.assertEqual(decision, prompt)
             self.assertEqual(
                 len(req.extra_user_content_parts),
-                int(key in ("gesture", "media", "photo_caption")),
+                int(key in ("gesture", "media", "photo_caption", "quoted_media")),
             )
             if key == "photo_caption":
                 self.assertFalse(p.exchange.query.await_args.kwargs["style_allowed"])

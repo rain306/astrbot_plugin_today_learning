@@ -248,7 +248,7 @@ class TodayLearning(Star):
 
     async def group_interaction_context(self, event, prompt):
         """Optional pre-decision integration. Do not influence the reply lottery."""
-        from .interaction import project, signal
+        from .interaction import project_details, signal
 
         cfg = self.config
         if (not cfg.get("gcp_context", True) or not cfg.get("qq_brief_mode", True)
@@ -261,10 +261,10 @@ class TodayLearning(Star):
         persona = await selected(self.context, event)
         if not persona or persona != owner(cfg) or cfg.get("feedback_injection") != "自研优先":
             return prompt
-        result, recent = project(event, cfg, prompt, action)
-        logger.info("群聊非文字互动 phase=decision type=%s recent=%s prompt_chars=%d->%d",
-                    action.kind, recent, len(prompt), len(result))
-        return result
+        view = project_details(event, cfg, prompt, action)
+        logger.info("群聊非文字互动 phase=decision type=%s recent=%s prompt_chars=%d->%d reason=%s kept=%d skipped=%d",
+                    action.kind, view.recent, len(prompt), len(view.text), view.reason, view.kept, view.skipped)
+        return view.text
 
     @filter.on_llm_request(priority=1)
     async def remember_group_source(self, event: AstrMessageEvent, request):
@@ -320,12 +320,13 @@ class TodayLearning(Star):
                 text = direct_text(event, text)
             if (private_feedback and from_group_chat and self.config.get("qq_brief_mode", True)
                     and self.config.get("enable_style_learning", True)):
-                from .interaction import project, signal
+                from .interaction import project_details, signal
                 action = signal(event, self.config)
                 if action and not self.feedback.coop.defer(request):
                     from .tone import mark_speakers, without_presets
                     original = request.prompt
-                    shortened, recent = project(event, self.config, original, action)
+                    view = project_details(event, self.config, original, action)
+                    shortened, recent = view.text, view.recent
                     media = action.kind == "media"
                     if not action.caption and not action.quoted and self.config.get("qq_plain_skip_examples", True):
                         shortened = without_presets(shortened, getattr(self.context, "persona_manager", None), persona)
@@ -338,8 +339,9 @@ class TodayLearning(Star):
                     key = "qq_media_prompt" if media else "qq_gesture_prompt"
                     attach(label + self.config.get(key, "")[:300])
                     self.weights.count("gesture_" + action.kind)
-                    logger.info("群聊非文字互动 phase=reply type=%s caption=%s quoted=%s recent=%s prompt_chars=%d->%d",
-                                action.kind, bool(action.caption), action.quoted, recent, len(original), len(shortened))
+                    logger.info("群聊非文字互动 phase=reply type=%s caption=%s quoted=%s recent=%s prompt_chars=%d->%d reason=%s kept=%d skipped=%d",
+                                action.kind, bool(action.caption), action.quoted, recent, len(original), len(shortened),
+                                view.reason, view.kept, view.skipped)
                     if not media:
                         from .voice_examples import CHAT
                         hint = self.config.get("qq_brief_hint") or CHAT
