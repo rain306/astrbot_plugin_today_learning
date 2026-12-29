@@ -1495,6 +1495,12 @@
         "default": false,
         "hint": "按群分析脱敏后的接话和反馈。请先配置审查模型和群聊反馈。"
       },
+      "coach_specific": {
+        "type": "bool",
+        "description": "提炼具体接话建议",
+        "default": true,
+        "hint": "同一方向至少有两组不同上文支持时，提炼适用场景和接话动作。关闭后仅使用预设建议。"
+      },
       "coach_provider": {
         "type": "string",
         "description": "审查模型",

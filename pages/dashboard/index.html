@@ -605,7 +605,8 @@ function healthPanel(){
   if(get('coach_enabled'))panel.append(s(c.persist?zh('待审反馈可在重载后恢复','Pending feedback survives reloads'):zh('待审反馈仅存内存','Pending feedback in memory only')))
   if(get('coach_enabled'))for(const row of c.items){
    panel.append(p(row.label+' · '+row.pending+'/'+row.minimum+' 条反馈'+(row.last?' · '+row.last+' '+row.status+'（'+row.size+' 条） · 最早再审 '+row.next:'')))
-   if(row.tips.length)panel.append(s(row.tips.join(' ')+' · 有效至 '+row.until))
+   if(row.reason)panel.append(s(row.reason+(row.checked?' · 最近检查 '+row.checked:'')))
+   if(row.tips.length)panel.append(s(row.tips.map((tip,i)=>tip+(row.support?.[i]?'（'+row.support[i]+' 条支持）':'')).join(' ')+' · 有效至 '+row.until))
   }
  }
  return panel

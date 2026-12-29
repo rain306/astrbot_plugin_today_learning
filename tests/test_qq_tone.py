@@ -130,3 +130,10 @@ class Tone(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(tone.focus_address(text,198,'甲同学'),text)
   for sender,nick in ((1,'甲同学'),(198,''),(198,'乙'),(198,None)):
    self.assertEqual(tone.focus_address(src,sender,nick),src)
+
+class CheckEvidence(unittest.TestCase):
+ def test_scope(self):
+  self.assertTrue(tone.evidence_hint("刚才你发了几条"))
+  self.assertTrue(tone.evidence_hint("这个词什么意思"))
+  self.assertFalse(tone.evidence_hint("你几个意思"))
+  self.assertFalse(tone.evidence_hint("我有几个朋友"))

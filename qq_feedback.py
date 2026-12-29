@@ -165,7 +165,7 @@ class GroupFeedback:
                 from astrbot.api.message_components import Reply
 
                 if not any(isinstance(c, Reply) for c in event.message_obj.message):
-                    self.coop.previous[g] = str(event.message_obj.message_id or "")
+                    self.coop.remember_input(event, clean_turn, now)
                     return
             if not await self.plugin.exchange.valid(owner(self.cfg)) or await selected(
                 self.context, event
@@ -198,9 +198,12 @@ class GroupFeedback:
                             )
                         except TimeoutError:
                             pass
-                self.coop.incoming(event, clean_turn, EMPTY, REJECT, now, visual)
+                token = self.coop.incoming(event, clean_turn, EMPTY, REJECT, now, visual)
                 if self.coop.pending.get(g):
                     self.dirty.add(g)
+                    if token and self.coach.enabled():
+                        item, stamp, _ = self.coop.pending[g][token]
+                        self.coach.accept(g, {token: (item, stamp)})
         except Exception as error:
             self.coop.sent.pop(g, None)
             logger.warning(
@@ -276,7 +279,7 @@ class GroupFeedback:
         }
         records = data["events"]
         picks = self.coop.drain(g, now)
-        self.coach.accept(g, picks)
+        # Coach receives verified pairs immediately, independently of the learning scan.
         data["eligible"] = len(picks)
         self.save()
         await self.refresh(g, records)

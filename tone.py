@@ -149,3 +149,21 @@ def focus_address(prompt, sender, nick):
                 history = history[:pos] + "本轮群友" + history[pos + len(nick):]
         prompt = prefix + start + history + split + suffix
     return prompt
+
+
+def evidence_hint(text):
+    """Separate requests for evidence from banter without dropping the history."""
+    s = text.strip().rstrip("？！!?。~～ ")
+    if not s or len(s)>120:
+        return ""
+    if re.search(r"(?:合着|所以|原来|看来|你这).{0,5}(?:你)?(?:根本|压根|就|也)?没(?:数|看|查|听|做|算|试|读|记|发|弄)",s):
+        return "先核实质疑。没有证据就承认刚才在吹牛，不再编做过一半或大概做过。拿被当场抓包的自己开涮，半句就收。"
+    if re.search(r"什么意思|啥意思|什么含义|怎么理解|啥含义|怎么解释", s) and not re.search(r"你(?:这|到底|又|几个)|你是|你想|你说这|几个意思|活着|还聊|没什么意思", s):
+        return "日常问词，只给最常用的意思，一句短话足够。不要展开词源工艺。若在问梗，结合原句再说另一层；只有音近、缺语境就别认定是黑话，更别替人猜动机。"
+    if (re.search(r"多少(?:次|遍|条|回)|几(?:次|遍|条|回)|数一下|数一数|统计一下", s)
+            and re.search(r"你|我|刚才|前面|之前|至今|刚刚|一共|记录|总共", s)
+            and not re.search(r"还有几|有几个意思|得[说讲问]几|要[说讲问]几|几次了还|几次方|能有几|我有几个|能吃几个",s)):
+        return "对方要核实数量。先分清谁对谁做了什么，只报可核实范围内的数；缺记录直说没数全，别编数或比较多少。用一句短话说完，别教人怎么查。"
+    if re.search(r"(?:之前|刚才|上次|昨天|前面|你说过).{0,20}(?:寄|发送|发的|办的|订的|答应|承诺|下单|完成|到哪|进度)", s):
+        return "对方在核实过去的操作，只认记录或工具回执。没有依据就用一句短话说没查到，不推责、不补操作建议。"
+    return ""

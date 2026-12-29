@@ -28,6 +28,30 @@ class Cooperation:
         self.pending = {}
         self.previous = {}
         self.links = {}
+        self.prompts = {}
+
+    def remember_input(self, event, clean, now):
+        """Bridge a standalone same-sender mention during generation, never across turns."""
+        g = str(event.get_group_id())
+        obj = event.message_obj
+        mid = str(obj.message_id or "")
+        old = self.prompts.pop(g, None)
+        self.previous[g] = mid
+        identity = self.identity(event)
+        if not identity or not mid:
+            return
+        _, me, sender = identity
+        chain = obj.message or []
+        if any(not isinstance(c, (Plain, At)) or
+               (isinstance(c, At) and str(c.qq) != me) for c in chain):
+            return
+        text = text_of(chain)
+        if not text and any(isinstance(c, At) for c in chain):
+            if old and old[1] == sender and 0 <= now-old[0] <= 30 and len(old[2]) == 1:
+                self.prompts[g] = (*old[:2], (*old[2], mid), old[3])
+        elif clean(text):
+            self.prompts[g] = (now, sender, (mid,), clean(text))
+
 
     def partner(self):
         entry = self.plugin.context.get_registered_star("astrbot_plugin_self_learning")
@@ -190,6 +214,7 @@ class Cooperation:
         return g, me, sender
 
     def expire(self, now):
+        self.prompts = {k:v for k,v in self.prompts.items() if 0 <= now-v[0] <= 90}
         self.sent = {k: v for k, v in self.sent.items() if 0 <= now - v[0] <= 90}
         self.links = {
             k: v for k, v in self.links.items() if v and 0 <= now - v[-1][0] <= 3600
@@ -220,6 +245,11 @@ class Cooperation:
         incoming = getattr(event.message_obj, "message", [])
         prev = clean(text_of(incoming))
         mid = str(getattr(event.message_obj, "message_id", "") or "")
+        link = self.prompts.get(g)
+        bridged = (link and len(link[2]) == 2 and sender == link[1] and mid in link[2]
+                   and self.previous.get(g) == link[2][-1] and 0 <= now-link[0] <= 90)
+        if bridged and not prev and mid == link[2][-1] and not text_of(incoming):
+            prev = link[3]
         if not mid or not prev:
             return
         if any(isinstance(c, Reply) and str(c.id) != mid for c in chain):
@@ -228,7 +258,7 @@ class Cooperation:
             return
         key = digest(g + "/" + me + "/turn/" + mid + "/" + answer)
         # Late replies may be linked by an explicit quote only.
-        if self.previous.get(g) == mid:
+        if self.previous.get(g) == mid or bridged:
             self.sent[g] = (now, sender, prev, answer, key)
         pool = self.links.setdefault(g, deque(maxlen=128))
         pool.append((now, digest(answer), key))
@@ -241,7 +271,7 @@ class Cooperation:
         mid = str(getattr(event.message_obj, "message_id", "") or "")
         if not mid or self.previous.get(g) == mid:
             return
-        self.previous[g] = mid
+        self.remember_input(event, clean, now)
         last = self.sent.pop(g, None)
         identity = self.identity(event)
         if not identity:
@@ -310,6 +340,7 @@ class Cooperation:
             if len(pool) >= 32 and key not in pool:
                 pool.pop(next(iter(pool)))
             pool[key] = (item, now, sender)
+            return key
 
     def drain(self, g, now):
         self.expire(now)
